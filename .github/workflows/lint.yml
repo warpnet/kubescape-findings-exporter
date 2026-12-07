@@ -18,14 +18,14 @@ jobs:
 
   docker:
     runs-on: ubuntu-latest
-    container: ghcr.io/hadolint/hadolint:v2.15.1-debian
+    container: ghcr.io/hadolint/hadolint:v2.16.1-debian
     steps:
       - uses: actions/checkout@v7
       - run: hadolint --ignore DL3006 --ignore DL3013 --ignore DL3018 --ignore DL3059 Dockerfile
 
   markdown:
     runs-on: ubuntu-latest
-    container: registry.gitlab.com/pipeline-components/markdownlint:0.14.25
+    container: registry.gitlab.com/pipeline-components/markdownlint:0.14.27
     steps:
       - uses: actions/checkout@v7
       # MD033 (inline HTML) off as well: the README folds its screenshots in <details>.
@@ -33,7 +33,7 @@ jobs:
 
   json:
     runs-on: ubuntu-latest
-    container: registry.gitlab.com/pipeline-components/jsonlint:0.22.32
+    container: registry.gitlab.com/pipeline-components/jsonlint:0.22.34
     steps:
       - uses: actions/checkout@v7
       - run: find . -not -path './.git/*' -name '*.json' -type f -exec jsonlint -q {} +
@@ -42,7 +42,7 @@ jobs:
   # pull request's own commits are linted as well.
   commit:
     runs-on: ubuntu-latest
-    container: commitlint/commitlint:21.2.3
+    container: commitlint/commitlint:21.3.0
     steps:
       - uses: actions/checkout@v7
         with:
