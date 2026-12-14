@@ -38,8 +38,9 @@ jobs:
       - uses: actions/checkout@v7
       - run: find . -not -path './.git/*' -name '*.json' -type f -exec jsonlint -q {} +
 
-  # Pull requests are squash-merged with their title as the commit message, so the title decides the release; the
-  # pull request's own commits are linted as well.
+  # Pull requests into develop are squash-merged with their title as the commit message, so the title decides the
+  # release; the pull request's own commits are linted as well. The pull request from develop into main is a merge
+  # commit: its commits are the squashed titles, already linted, and its own title only has to pass.
   commit:
     runs-on: ubuntu-latest
     container: commitlint/commitlint:21.3.0
