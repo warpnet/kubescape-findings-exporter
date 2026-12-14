@@ -9,6 +9,7 @@
     "group:all",
     ":disableDependencyDashboard"
   ],
+  "baseBranchPatterns": ["develop"],
   "customManagers": [
     {
       "customType": "regex",
