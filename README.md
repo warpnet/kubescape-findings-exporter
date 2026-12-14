@@ -239,9 +239,25 @@ helm unittest chart
 `kubectl get --raw /apis/spdx.softwarecomposition.kubescape.io/v1beta1/namespaces/kubescape/vulnerabilitymanifests/<name>`
 and trim them to the fields in `cmd/kubescape-findings-exporter/manifest.go`.
 
+## Development builds
+
+Every push to `develop` publishes the state of that branch to try before it is released: the image as `develop`
+and the chart as `0.0.0-develop`. It is not a release: it changes with every push and can break without notice.
+
+```bash
+helm upgrade --install kubescape-findings-exporter \
+  oci://ghcr.io/warpnet/charts/kubescape-findings-exporter \
+  --version 0.0.0-develop --set image.pullPolicy=Always --namespace kubescape
+```
+
+`image.pullPolicy=Always` matters: the tag moves, and a node that already has `develop` does not pull it again
+otherwise. Restart the pod to get a newer build:
+`kubectl -n kubescape rollout restart deployment kubescape-findings-exporter`.
+
 ## Releases
 
-A merge to `main` with [conventional commits](https://www.conventionalcommits.org/) releases a version through
+A merge of `develop` into `main`, as a merge commit, with
+[conventional commits](https://www.conventionalcommits.org/) releases a version through
 semantic-release (`.releaserc.yaml`, `.github/workflows/ci.yml`): it tags the version and creates the GitHub
 release, without a commit on `main`, and the workflow pushes the image (amd64 and arm64) to
 `ghcr.io/warpnet/kubescape-findings-exporter` and the chart to `oci://ghcr.io/warpnet/charts`, both with that version.
@@ -249,8 +265,9 @@ release, without a commit on `main`, and the workflow pushes the image (amd64 an
 
 ## Contributing
 
-Bug reports, feature requests and pull requests are welcome; use the issue templates. Pull requests are squash-merged,
-so give the pull request a conventional commit title (`fix: …`, `feat: …`): it decides the next version.
+Bug reports, feature requests and pull requests are welcome; use the issue templates. Pull requests target `develop`
+and are squash-merged, so give the pull request a conventional commit title (`fix: …`, `feat: …`): it decides the
+next version.
 Report security issues privately, see [SECURITY.md](SECURITY.md).
 
 ## License
