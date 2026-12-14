@@ -34,8 +34,8 @@ request title and commits.
 ## Rules
 
 - **English everywhere**: code, comments, docs, commit messages.
-- **Conventional commits.** Pull requests target `develop` and are squash-merged: the title becomes the commit.
-  `develop` goes to `main` as a merge commit, never a squash, so semantic-release sees every commit: `fix:` releases
+- **Conventional commits.** Pull requests target `develop`, never `main`, and are squash-merged: the title becomes
+  the commit. Only `develop` goes to `main`, as a merge commit, so semantic-release sees every commit: `fix:` releases
   a patch, `feat:` a minor, `feat!:` or `BREAKING CHANGE:` a major; `chore(deps):` (Renovate) a patch, other chores
   nothing.
 - **Development builds.** A push to `develop` publishes the image as `develop` and the chart as `0.0.0-develop`.
