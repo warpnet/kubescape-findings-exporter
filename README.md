@@ -265,8 +265,11 @@ release, without a commit on `main`, and the workflow pushes the image (amd64 an
 
 ## Contributing
 
-Bug reports, feature requests and pull requests are welcome; use the issue templates. Pull requests target `develop`
-and are squash-merged, so give the pull request a conventional commit title (`fix: …`, `feat: …`): it decides the
+Bug reports, feature requests and pull requests are welcome; use the issue templates.
+
+**Open pull requests against `develop`, never against `main`.** Everything reaches `main` through `develop`: the
+maintainers merge `develop` into `main` to release, and that is the only pull request into `main`. Pull requests
+into `develop` are squash-merged, so give yours a conventional commit title (`fix: …`, `feat: …`): it decides the
 next version.
 Report security issues privately, see [SECURITY.md](SECURITY.md).
 
