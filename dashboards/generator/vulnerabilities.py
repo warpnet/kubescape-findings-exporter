@@ -1871,9 +1871,9 @@ def wld(baseline, since="$since"):
 # One change per container and CVE: a CVE in several packages (Debian and Ubuntu split libraries) is one change (seen
 # on 2026-11-18: a Cilium bump read "12 new" for 4 CVEs). wk is the workload without a trailing 12-hex revision
 # hash: a Crossplane provider's deployment is named after its revision, and a new revision with the same image read as
-# a new and a gone workload (seen 2026-11-19: adding a runtimeConfigRef renamed
-# provider-harbor-fa2928245a44 to -9017915ce6ad). ponytail: any workload ending in -<12 hex> is cut;
-# on our clusters only Crossplane revisions are named so (checked 2026-11-19).
+# a new and a gone workload (seen 2026-11-19: adding a runtimeConfigRef renamed a provider from -fa2928245a44 to
+# -9017915ce6ad). ponytail: any workload ending in -<12 hex> is cut; only Crossplane revisions are known to be named
+# so. Match on the owner if another kind of workload turns out to end like that.
 CH_KEY = ("namespace", "wk", "container", "cve")
 
 
