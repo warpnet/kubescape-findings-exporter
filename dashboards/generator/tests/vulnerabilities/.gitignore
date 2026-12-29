@@ -1,0 +1,5 @@
+# Written by env/up.sh and env/rules.sh on every run.
+env/www/
+env/prometheus.yml
+env/rules.yaml
+__pycache__/

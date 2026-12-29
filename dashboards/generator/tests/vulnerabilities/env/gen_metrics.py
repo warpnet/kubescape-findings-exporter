@@ -1,0 +1,181 @@
+"""Prints the synthetic scenario of one cluster (lab, dev, tool, prod or stage) in Prometheus text format; a second argument
+"exporter" prints only kubescape-findings-exporter's series (lab's second scrape: an exporter restart), "baseline"
+prints the cluster's state a day ago as OpenMetrics with a sample every minute from now-26h to now-22h, for
+env/backfill.sh (lab: one case of every Changes reason; prod: the exporter only, a partial baseline). Each workload,
+CVE and comment below names the case it covers; checks/expect.py holds what the dashboard must show for it.
+Timestamps are relative to now: run it again before every check run (run_queries.py does)."""
+import sys
+import time
+
+cluster = sys.argv[1]
+now = int(time.time())
+D = {k: "sha256:" + k * 64 for k in "abcdef98"}  # hex only: the digest regex needs [0-9a-f]
+IMAGES = {"a": ("litellm", "1.77.3"), "b": ("keycloak", "26.4"), "c": ("alloy", "v1.11.0"), "d": ("nginx", "1.29")}
+WORKLOADS = [  # namespace, workload, kind, workload_type, container, pod, digest key
+    ("litellm", "litellm", "Deployment", "deployment", "litellm", "litellm-6d9f-x2x4q", "a"),
+    ("keycloak", "keycloak", "StatefulSet", "statefulset", "keycloak", "keycloak-0", "b"),
+    ("monitoring", "alloy", "DaemonSet", "daemonset", "alloy", "alloy-k8x2p", "c"),
+]
+EXPOSURE = [  # namespace, workload, kind, via, gateway, hostname, access
+    ("litellm", "litellm", "Deployment", "HTTPRoute", "gateway/public", "llm.apps.lab.example", "public"),
+    ("keycloak", "keycloak", "StatefulSet", "HTTPRoute", "gateway/internal", "sso.apps.lab.example", "restricted"),
+]
+CVES = [  # cve, digest, severity, package, version, fixed_version, relevant, epss, kev
+    ("CVE-2026-1001", "a", "critical", "golang.org/x/net", "0.38.0", "0.45.0", True, 0.93, True),
+    ("CVE-2026-0410", "a", "high", "openssl", "3.0.15", "3.0.17", True, 0.12, False),
+    ("GHSA-r7q2-aaaa-bbbb", "a", "high", "pyyaml", "6.0", "", True, None, False),
+    ("CVE-2026-1111", "a", "critical", "libxml2", "2.9.10", "2.9.14", False, 0.01, False),
+    ("CVE-2026-1112", "a", "medium", "golang.org/x/net", "0.38.0", "0.45.0", True, None, False),
+    ("CVE-2026-2102", "b", "high", "netty", "4.1.100", "4.1.118", True, 0.05, False),
+    ("CVE-2026-2103", "b", "critical", "jackson", "2.15.0", "", False, None, False),
+    # Grype lists one fixed version per Go release line; the needed target is the highest of each CVE's smallest fix
+    # above the installed version: 1.24.9 here.
+    # Grype writes the Go stdlib version with a "go" prefix.
+    ("CVE-2026-3001", "c", "critical", "stdlib", "go1.24.4", "1.23.12,1.24.9", True, None, False),
+    ("CVE-2026-3002", "c", "high", "stdlib", "go1.24.4", "1.24.6,1.25.1", True, 0.20, False),
+    ("CVE-2026-3003", "c", "critical", "busybox", "1.36.1", "", True, None, False),
+    ("CVE-2026-9999", "d", "critical", "zlib", "1.2.11", "1.2.13", False, None, False),
+]
+if cluster == "dev":  # dev: lab without any exposure, so KEV is a warning and nothing is exposed
+    EXPOSURE = []
+if cluster not in ("lab", "dev"):  # tool and prod: keycloak only, with only CVE-2026-2102
+    WORKLOADS = [w for w in WORKLOADS if w[1] == "keycloak"]
+    EXPOSURE = [e for e in EXPOSURE if e[1] == "keycloak"]
+    CVES = [c for c in CVES if c[0] == "CVE-2026-2102"]
+    IMAGES = {"b": IMAGES["b"]}
+
+baseline = len(sys.argv) > 2 and sys.argv[2] == "baseline"
+if baseline and cluster == "lab":  # lab a day ago: one case of every change reason on the Changes tab
+    IMAGES = {"c": IMAGES["c"], "e": ("litellm", "1.76.0"), "f": ("redis", "7.2"), "9": ("worker", "1.0")}
+    # alloy ran under a name with a 12-hex suffix, as a Crossplane provider's deployment is named after its revision
+    # (seen on lab 2026-11-19: adding a runtimeConfigRef renamed globallogicuki-provider-harbor-fa2928245a44 to
+    # -9017915ce6ad with the same image, and every CVE read as a new and a gone workload). The same workload: its
+    # changes below must still read as changes of alloy.
+    WORKLOADS = [  # litellm on an older image; keycloak did not exist; cache/redis is gone today
+        ("litellm", "litellm", "Deployment", "deployment", "litellm", "litellm-5c8b-p7k2d", "e"),
+        ("monitoring", "alloy-fa2928245a44", "DaemonSet", "daemonset", "alloy", "alloy-k8x2p", "c"),
+        ("cache", "redis", "Deployment", "deployment", "redis", "redis-7f6d-q9w3z", "f"),
+        ("jobs", "worker", "Deployment", "deployment", "worker", "worker-5d4c-h2k8m", "9"),
+    ]
+    EXPOSURE = [("cache", "redis", "Deployment", "Service", "", "redis.apps.lab.example", "public")]
+    CVES = [
+        # Today on KEV and fixed in litellm's new image; yesterday neither.
+        ("CVE-2026-1001", "e", "critical", "golang.org/x/net", "0.38.0", "", True, 0.93, False),
+        # EPSS fell below 10% since (stops a HighEPSS alert).
+        ("CVE-2026-1112", "e", "medium", "golang.org/x/net", "0.38.0", "", True, 0.15, False),
+        # Loaded yesterday, not loaded today (still in the image).
+        ("CVE-2026-1111", "e", "critical", "libxml2", "2.9.10", "2.9.14", True, 0.01, False),
+        # Only in the old image: fixed by the bump.
+        ("CVE-2026-0950", "e", "critical", "openssl", "3.0.13", "3.0.14", True, None, False),
+        # The same CVE in a second package (as Debian/Ubuntu split libraries): one change, not two.
+        ("CVE-2026-0950", "e", "critical", "libssl3", "3.0.13", "3.0.14", True, None, False),
+        # alloy: same image; CVE-2026-3001 was not loaded yet, CVE-2026-3002's EPSS was below 10%.
+        ("CVE-2026-3001", "c", "critical", "stdlib", "go1.24.4", "1.23.12,1.24.9", False, None, False),
+        ("CVE-2026-3002", "c", "high", "stdlib", "go1.24.4", "1.24.6,1.25.1", True, 0.05, False),
+        # Re-rated high to critical since, and taken off the KEV list.
+        ("CVE-2026-3003", "c", "high", "busybox", "1.36.1", "", True, None, True),
+        # worker ran a scanned image then; today it runs one without a scan yet: no "fixed" row may follow.
+        ("CVE-2026-0800", "9", "critical", "expat", "2.6.0", "2.6.4", True, None, False),
+        ("CVE-2026-0700", "f", "critical", "openssl", "3.0.11", "3.0.14", True, None, False),
+    ]
+
+out = []
+
+
+def m(name, labels, value=1):
+    out.append(name + "{" + ",".join(f'{k}="{v}"' for k, v in labels.items()) + "} " + str(value))
+
+
+for k, (image, tag) in IMAGES.items():
+    if k == "8":
+        continue
+    m("kubescape_image_info", {"image": image, "digest": D[k], "tag": tag})
+for cve, k, sev, pkg, ver, fix, rel, epss, kev in CVES:
+    image, tag = IMAGES[k]
+    m("kubescape_image_vulnerability", {"image": image, "digest": D[k], "tag": tag, "cve": cve, "severity": sev,
+                                        "package": pkg, "version": ver, "fixed_version": fix,
+                                        "fix_state": "fixed" if fix else "not-fixed"})
+    if rel:
+        for ns, wl, kind, _, ctr, _, wk in WORKLOADS:
+            if wk == k:
+                m("kubescape_workload_vulnerability_relevant", {"namespace": ns, "workload": wl, "kind": kind,
+                                                                "container": ctr, "digest": D[k], "cve": cve,
+                                                                "package": pkg, "version": ver})
+    if epss is not None:
+        m("kubescape_cve_epss_score", {"cve": cve}, epss)
+        m("kubescape_cve_epss_percentile", {"cve": cve}, min(1, epss + 0.05))
+    if kev:
+        # CVE-2026-1001: CISA knows ransomware campaigns use it ("KEV · ransomware").
+        m("kubescape_cve_kev", {"cve": cve, "ransomware": "known" if cve == "CVE-2026-1001" else "unknown"})
+# A stale "loaded" series: litellm ran keycloak's image (d2) before; storage still has that scan. litellm now runs d1,
+# d2 still runs in keycloak. It must not count as loaded in litellm.
+if cluster == "lab" and not baseline:
+    m("kubescape_workload_vulnerability_relevant", {"namespace": "litellm", "workload": "litellm", "kind": "Deployment",
+                                                    "container": "litellm", "digest": D["b"], "cve": "CVE-2026-2102",
+                                                    "package": "netty", "version": "4.1.100"})
+# A Velero repository-maintenance Job (a new name every run) that loads alloy's critical CVE-2026-3001: Jobs do not
+# alert (seen on lab 2026-11-19: every run read as a new and then a resolved workload) and the dashboard leaves them
+# out, so nothing may change for it.
+if cluster == "lab" and not baseline:
+    m("kubescape_workload_vulnerability_relevant", {"namespace": "velero", "workload": "kopia-maintain-job-1795065750",
+                                                    "kind": "Job", "container": "velero-repo-maintenance-container",
+                                                    "digest": D["c"], "cve": "CVE-2026-3001", "package": "stdlib",
+                                                    "version": "go1.24.4"})
+if cluster == "lab" and not baseline:  # worker's new image has no scan yet (see the baseline)
+    WORKLOADS = WORKLOADS + [("jobs", "worker", "Deployment", "deployment", "worker", "worker-7b9f-r4n6t", "8")]
+    IMAGES = {**IMAGES, "8": ("worker", "1.1")}
+for ns, wl, kind, wtype, ctr, pod, k in WORKLOADS:
+    image, tag = IMAGES[k]
+    m("kube_pod_container_info", {"namespace": ns, "pod": pod, "container": ctr, "image": f"docker.io/x/{image}:{tag}",
+                                  "image_id": f"docker.io/x/{image}@{D[k]}", "uid": pod})
+    m("namespace_workload_pod:kube_pod_owner:relabel", {"namespace": ns, "pod": pod, "workload": wl,
+                                                        "workload_type": wtype})
+    if wl == "keycloak":  # an init container with the same image: its CVEs are in the image, nothing is loaded
+        m("kube_pod_init_container_info", {"namespace": ns, "pod": pod, "container": "keycloak-init",
+                                           "image": f"docker.io/x/{image}:{tag}",
+                                           "image_id": f"docker.io/x/{image}@{D[k]}", "uid": pod})
+for e in EXPOSURE:
+    m("kubescape_workload_exposure_info", dict(zip(("namespace", "workload", "kind", "via", "gateway", "hostname",
+                                                    "access"), e)))
+m("kubescape_cve_exporter_last_success_timestamp_seconds", {}, now - (7200 if cluster == "prod" else 60))
+# dev: the EPSS feed failed for 4 days ("exploit data is old"); tool: only a posture feed did (no such text).
+for feed in ("epss", "kev", "frameworks"):
+    stale = (cluster, feed) in (("dev", "epss"), ("tool", "frameworks"))
+    m("kubescape_cve_exporter_feed_last_success_timestamp_seconds", {"feed": feed}, now - (4 * 86400 if stale else 3600))
+m("kubescape_cve_exporter_feed_data_timestamp_seconds", {"feed": "epss"}, now - 86400)
+m("kubescape_cve_exporter_feed_data_timestamp_seconds", {"feed": "kev"}, now - 172800)
+m("kube_cronjob_status_last_successful_time", {"namespace": "kubescape", "cronjob": "kubevuln-scheduler"},
+  now - 3600)
+m("kubescape_vulnerabilities_total_workload_critical", {"namespace": "x", "name": "y"}, 0)
+# stage: tool's data, and two vulnerability alerts of keycloak that are pending (for: 1h has not passed), none firing.
+# The test rules fire at once (rules.sh drops for), so pending only exists as scraped ALERTS series.
+if cluster == "stage" and not baseline:
+    for alertname, severity in (("VulnerabilityRelevantCriticalExposed", "critical"),
+                                ("VulnerabilityRelevantHighEPSS", "warning")):
+        m("ALERTS", {"alertname": alertname, "alertstate": "pending", "namespace": "keycloak", "workload": "keycloak",
+                     "container": "keycloak", "severity": severity})
+if baseline:  # the vulnerability alert redis had a day ago
+    m("ALERTS", {"alertname": "VulnerabilityRelevantCriticalFixable", "alertstate": "firing", "namespace": "cache",
+                 "workload": "redis", "container": "redis", "severity": "warning"})
+    # alloy's alert was pending a day ago (its condition held, for: 1h had not passed yet): not new today (seen on
+    # lab 2026-11-18: velero/node-agent read "+1 new" while nothing had changed).
+    m("ALERTS", {"alertname": "VulnerabilityRelevantHighEPSS", "alertstate": "pending", "namespace": "monitoring",
+                 "workload": "alloy", "container": "alloy", "severity": "warning"})
+# "exporter": only kubescape-findings-exporter's series, for the second lab scrape (an exporter restart duplicates
+# those, not kube-state-metrics or recording rules).
+if len(sys.argv) > 2 and sys.argv[2] == "exporter":
+    out = [line for line in out if line.startswith("kubescape_")]
+if baseline and cluster == "prod":  # prod a day ago: the exporter, but no kube-state-metrics (a partial baseline)
+    out = [line for line in out if line.startswith("kubescape_cve_exporter_last_success")]
+if baseline:
+    # OpenMetrics for promtool: the scrape labels added, families not interleaved, a sample every minute.
+    rows = []
+    for line in sorted(out):
+        name, rest = line.split("{", 1)
+        labels, value = rest.rsplit("} ", 1)
+        labels = f'cluster="{cluster}",job="{cluster}",instance="vuln-www:8000"' + ("," + labels if labels else "")
+        # The exporter's last success follows the sample time, so "updated N min ago" reads right at that moment.
+        rows += [f"{name}{{{labels}}} {t - 60 if name.endswith('_last_success_timestamp_seconds') else value} {t}"
+                 for t in range(now - 26 * 3600, now - 22 * 3600, 60)]
+    out = rows + ["# EOF"]
+print("\n".join(out))
