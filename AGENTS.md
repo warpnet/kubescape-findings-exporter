@@ -74,6 +74,8 @@ generator, run `dashboards/generator/generate.sh` and commit both. CI regenerate
 a label or a recording rule, or changes what one means, changes the generator and the regenerated JSON in the same
 pull request. `go test` fails when a dashboard queries a series or recording rule that does not exist; it knows
 names only, so check a changed label against the generator by hand (`grep` the label in `dashboards/generator/`).
+A change to a query of the Vulnerabilities dashboard, or to a series or rule it reads, runs
+`dashboards/generator/tests/vulnerabilities/run.sh` and updates `env/gen_metrics.py` and `checks/expect.py` with it.
 
 ## Pinned versions
 
