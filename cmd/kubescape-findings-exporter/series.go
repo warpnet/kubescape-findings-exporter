@@ -29,6 +29,12 @@ type ImageVuln struct{ Image, Digest, Tag, CVE, Severity, Package, Version, Fixe
 // ImageVuln with the same Digest, CVE, Package and Version.
 type RelevantVuln struct{ Namespace, Workload, Kind, Container, Digest, CVE, Package, Version string }
 
+// RunningContainer is one container of a pod with the image digest it runs now.
+type RunningContainer struct {
+	Namespace, Container, Digest string
+	Init                         bool
+}
+
 // Snapshot is the complete series set built from one list of all manifests.
 type Snapshot struct {
 	Images     []ImageInfo
@@ -36,6 +42,8 @@ type Snapshot struct {
 	Relevant   []RelevantVuln
 	Exposures  []Exposure
 	Posture    Posture
+	// Running is what every container runs now, from the pod list of the same refresh.
+	Running []RunningContainer
 	// Aliases maps a non-CVE vulnerability ID (GHSA, GO) to its CVE, for the EPSS and KEV lookups.
 	Aliases map[string]string
 }

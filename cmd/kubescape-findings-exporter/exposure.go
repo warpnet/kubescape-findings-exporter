@@ -145,7 +145,8 @@ type EndpointSlice struct {
 	} `json:"endpoints"`
 }
 
-// Cluster holds the objects the exposure is derived from. Pods and ReplicaSets: metadata only.
+// Cluster holds the objects the exposure is derived from. Pods and ReplicaSets: metadata only; the pod list also
+// gives the running set.
 type Cluster struct {
 	Gateways    []Gateway       `json:"gateways"`
 	Routes      []Route         `json:"routes"`
@@ -154,6 +155,8 @@ type Cluster struct {
 	Slices      []EndpointSlice `json:"slices"`
 	Pods        []ObjectMeta    `json:"pods"`
 	ReplicaSets []ObjectMeta    `json:"replicaSets"`
+	// Running is the image digest every container of every pod runs now, sorted and unique.
+	Running []RunningContainer `json:"running"`
 	// Access overrides the derived access per gateway (as in Exposure.Gateway): a firewall or cloud rule outside the
 	// cluster decides it, and nothing inside shows it.
 	Access map[string]string `json:"-"`

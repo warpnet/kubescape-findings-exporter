@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -210,5 +211,24 @@ func TestListSummaries(t *testing.T) {
 	failing := pagedServer(t, http.StatusInternalServerError, &reqs)
 	if ss, err := listSummaries(context.Background(), failing.Client(), failing.URL, 500); err == nil || ss != nil {
 		t.Fatalf("failing page: got %d summaries and err %v, want none and an error", len(ss), err)
+	}
+}
+
+func TestRunningContainers(t *testing.T) {
+	var pods []podItem
+	if err := json.Unmarshal([]byte(`[
+	  {"metadata":{"namespace":"app","name":"web-1"},"status":{
+	    "containerStatuses":[{"name":"nginx","imageID":"docker-pullable://nginx@`+digestA+`"},
+	                         {"name":"sidecar","imageID":""}],
+	    "initContainerStatuses":[{"name":"init","imageID":"registry/init@`+digestB+`"}]}},
+	  {"metadata":{"namespace":"app","name":"web-2"},"status":{
+	    "containerStatuses":[{"name":"nginx","imageID":"nginx@`+digestA+`"}]}},
+	  {"metadata":{"namespace":"app","name":"pending"},"status":{}}
+	]`), &pods); err != nil {
+		t.Fatal(err)
+	}
+	want := []RunningContainer{{"app", "init", digestB, true}, {"app", "nginx", digestA, false}}
+	if got := runningContainers(pods); !slices.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }

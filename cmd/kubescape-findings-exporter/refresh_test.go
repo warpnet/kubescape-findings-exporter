@@ -134,3 +134,18 @@ func TestRefreshSummaryError(t *testing.T) {
 		t.Fatalf("previous snapshot or timestamp changed: %v, %+v", c.lastSuccess, c.snap)
 	}
 }
+
+func TestRefreshSetsRunning(t *testing.T) {
+	c := NewCollector()
+	list := func(context.Context) ([]Manifest, error) { return nil, nil }
+	cluster := func(context.Context) (Cluster, error) {
+		return Cluster{Running: []RunningContainer{{"app", "nginx", digestA, false}}}, nil
+	}
+	s, err := refresh(context.Background(), c, list, cluster, noSummaries, "medium", time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Running) != 1 || s.Running[0].Digest != digestA {
+		t.Fatalf("snapshot running set: %+v", s.Running)
+	}
+}

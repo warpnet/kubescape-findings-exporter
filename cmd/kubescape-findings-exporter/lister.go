@@ -145,6 +145,46 @@ type metaOnly struct {
 	Metadata ObjectMeta `json:"metadata"`
 }
 
+// podItem is a pod with only what the exposure and the running set need.
+type podItem struct {
+	Metadata ObjectMeta `json:"metadata"`
+	Status   struct {
+		ContainerStatuses     []containerStatus `json:"containerStatuses"`
+		InitContainerStatuses []containerStatus `json:"initContainerStatuses"`
+	} `json:"status"`
+}
+
+type containerStatus struct {
+	Name    string `json:"name"`
+	ImageID string `json:"imageID"`
+}
+
+// runningContainers returns the image digest every container runs, sorted and unique. A status counts once it has a
+// digest, whatever its state or the pod's phase: that is what kube_pod_container_info gave the alerts before. A
+// container that has not pulled its image yet has no imageID.
+func runningContainers(pods []podItem) []RunningContainer {
+	seen := map[RunningContainer]bool{}
+	for _, p := range pods {
+		add := func(statuses []containerStatus, init bool) {
+			for _, s := range statuses {
+				if d := digestOf(s.ImageID); d != "" {
+					seen[RunningContainer{p.Metadata.Namespace, s.Name, d, init}] = true
+				}
+			}
+		}
+		add(p.Status.ContainerStatuses, false)
+		add(p.Status.InitContainerStatuses, true)
+	}
+	out := make([]RunningContainer, 0, len(seen))
+	for r := range seen {
+		out = append(out, r)
+	}
+	sortBy(out, func(r RunningContainer) []string {
+		return []string{r.Namespace, r.Container, r.Digest, strconv.FormatBool(r.Init)}
+	})
+	return out
+}
+
 func metas(items []metaOnly) []ObjectMeta {
 	out := make([]ObjectMeta, len(items))
 	for i, m := range items {
@@ -195,7 +235,7 @@ func listCluster(ctx context.Context, hc *http.Client, host string, pageSize int
 		pageSize, false); err != nil {
 		return c, err
 	}
-	pods, err := listAll[metaOnly](ctx, hc, host+"/api/v1/pods", nil, pageSize, false)
+	pods, err := listAll[podItem](ctx, hc, host+"/api/v1/pods", nil, pageSize, false)
 	if err != nil {
 		return c, err
 	}
@@ -203,6 +243,10 @@ func listCluster(ctx context.Context, hc *http.Client, host string, pageSize int
 	if err != nil {
 		return c, err
 	}
-	c.Pods, c.ReplicaSets = metas(pods), metas(rs)
+	c.Pods = make([]ObjectMeta, len(pods))
+	for i, p := range pods {
+		c.Pods[i] = p.Metadata
+	}
+	c.ReplicaSets, c.Running = metas(rs), runningContainers(pods)
 	return c, nil
 }
