@@ -48,9 +48,8 @@ baseline = len(sys.argv) > 2 and sys.argv[2] == "baseline"
 if baseline and cluster == "lab":  # lab a day ago: one case of every change reason on the Changes tab
     IMAGES = {"c": IMAGES["c"], "e": ("litellm", "1.76.0"), "f": ("redis", "7.2"), "9": ("worker", "1.0")}
     # alloy ran under a name with a 12-hex suffix, as a Crossplane provider's deployment is named after its revision
-    # (seen on lab 2026-11-19: adding a runtimeConfigRef renamed globallogicuki-provider-harbor-fa2928245a44 to
-    # -9017915ce6ad with the same image, and every CVE read as a new and a gone workload). The same workload: its
-    # changes below must still read as changes of alloy.
+    # (seen 2026-11-19: a new revision with the same image, and every CVE read as a new and a gone workload). The
+    # same workload: its changes below must still read as changes of alloy.
     WORKLOADS = [  # litellm on an older image; keycloak did not exist; cache/redis is gone today
         ("litellm", "litellm", "Deployment", "deployment", "litellm", "litellm-5c8b-p7k2d", "e"),
         ("monitoring", "alloy-fa2928245a44", "DaemonSet", "daemonset", "alloy", "alloy-k8x2p", "c"),
