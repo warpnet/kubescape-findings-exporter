@@ -133,6 +133,27 @@ for ns, wl, kind, wtype, ctr, pod, k in WORKLOADS:
         m("kube_pod_init_container_info", {"namespace": ns, "pod": pod, "container": "keycloak-init",
                                            "image": f"docker.io/x/{image}:{tag}",
                                            "image_id": f"docker.io/x/{image}@{D[k]}", "uid": pod})
+# kubescape_workload_finding, as the exporter's BuildFindings derives it: one series per loaded CVE of a running
+# container of a Deployment, StatefulSet or DaemonSet (WORKLOADS is what runs, so the stale and the Job series above
+# give none), with the highest severity of its packages and a fix when any of them has one.
+RANK = {"medium": 1, "high": 2, "critical": 3}
+for ns, wl, kind, _, ctr, _, k in WORKLOADS:
+    found = {}
+    for cve, ck, sev, _, _, fix, rel, epss, kev in CVES:
+        if rel and ck == k:
+            f = found.setdefault(cve, {"severity": sev, "fixable": False, "kev": kev,
+                                       "exposed": any(e[:2] == (ns, wl) for e in EXPOSURE),
+                                       "epss_high": epss is not None and epss >= 0.1})
+            f["severity"] = max(f["severity"], sev, key=RANK.get)
+            f["fixable"] = f["fixable"] or bool(fix)
+    for cve, f in found.items():
+        crit = f["severity"] == "critical"
+        tiers = (f["kev"] and f["exposed"], crit and f["exposed"], f["kev"], f["epss_high"], crit and f["fixable"],
+                 crit, True)
+        m("kubescape_workload_finding", {"namespace": ns, "workload": wl, "kind": kind, "container": ctr,
+                                         "digest": D[k], "cve": cve, "severity": f["severity"],
+                                         **{x: str(f[x]).lower() for x in ("fixable", "kev", "exposed", "epss_high")},
+                                         "priority": tiers.index(True) + 1})
 for e in EXPOSURE:
     m("kubescape_workload_exposure_info", dict(zip(("namespace", "workload", "kind", "via", "gateway", "hostname",
                                                     "access"), e)))

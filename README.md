@@ -112,8 +112,9 @@ prometheusRule:
 | `KubescapeCveExporterFailing`, `KubescapeCveFeedStale`, `KubescapeCveFeedDataOld`, `KubescapeDailyScanMissing`, `KubescapePostureScanStale` | warning | the exporter, a feed or a Kubescape scan is stale |
 
 The vulnerability alerts only count CVEs in packages a container loads at runtime, of Deployments, StatefulSets and
-DaemonSets. To get only the critical alert for an exposed container, not also the warning or info one, add this
-Alertmanager inhibit rule:
+DaemonSets. Each one is a selector on `kubescape_workload_finding` and its value is the number of CVEs, so they need
+no kube-state-metrics. To get only the critical alert for an exposed container, not also the warning or info one,
+add this Alertmanager inhibit rule:
 
 ```yaml
 inhibit_rules:
