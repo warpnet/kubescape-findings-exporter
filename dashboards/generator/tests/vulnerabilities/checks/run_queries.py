@@ -1,10 +1,13 @@
 """Runs the Vulnerabilities dashboard's queries through the local Grafana (localhost:3989) the way the frontend would
 (variables substituted), fails on any query error, then checks the expectations in expect.py.
-Usage: python3 -I run_queries.py [dashboard.json] (default: dashboards/kubescape-vulnerabilities.json).
+Usage: python3 -I run_queries.py [--time] [dashboard.json] (default: dashboards/kubescape-vulnerabilities.json).
+--time checks nothing: it runs every panel three times for the cluster "big" (a cluster of real size, see
+env/gen_metrics.py) and prints the median time and the rows per panel, slowest first.
 Needs env/up.sh running; refreshes the scenario metrics first."""
 import json
 import os
 import re
+import statistics
 import subprocess
 import sys
 import time
@@ -23,7 +26,7 @@ DEFAULTS = {"namespace": ".*", "workload": ".*", "image": ".*", "cve": ".*", "se
 
 def refresh_metrics():
     """Timestamps in the scenario are relative to now; rewrite them and wait for one scrape."""
-    for c in ("lab", "dev", "tool", "prod", "stage", "sla"):
+    for c in ("lab", "dev", "tool", "prod", "stage", "sla", "big"):
         with open(os.path.join(ENV, "www", c, "metrics"), "w") as f:
             subprocess.run([sys.executable, "-I", os.path.join(ENV, "gen_metrics.py"), c], stdout=f, check=True)
     with open(os.path.join(ENV, "www", "lab", "exporter"), "w") as f:
@@ -93,15 +96,34 @@ def rows_of(frames):
     return rows
 
 
+def time_panels(d):
+    """Prints how long Grafana takes per panel for the cluster "big": what a user waits for on a real cluster."""
+    timings = []
+    for el in d["spec"]["elements"].values():
+        took, rows, errs = [], 0, []
+        for _ in range(3):
+            start = time.monotonic()
+            frames, errs = run_element(el, {"cluster": "big", **DEFAULTS})
+            took.append(time.monotonic() - start)
+            rows = len(rows_of(frames or [])) if not errs else 0
+        timings.append((statistics.median(took), rows, el["spec"]["title"] + (" (query error)" if errs else "")))
+    for seconds, rows, title in sorted(timings, reverse=True):
+        print(f"{seconds:7.2f} s {rows:6d} rows  {title}")
+    print(f"{sum(t[0] for t in timings):7.2f} s total, {len(timings)} panels")
+
+
 def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else os.path.join(HERE, "..", "..", "..", "..",
-                                                              "kubescape-vulnerabilities.json")
+    args = [a for a in sys.argv[1:] if a != "--time"]
+    path = args[0] if args else os.path.join(HERE, "..", "..", "..", "..", "kubescape-vulnerabilities.json")
     d = json.load(open(path))
     if d.get("apiVersion") != "dashboard.grafana.app/v2":
         print("FAIL - not a v2 dashboard")
         sys.exit(1)
     backfill_once()
     refresh_metrics()
+    if "--time" in sys.argv:
+        time_panels(d)
+        return
     by_title = {e["spec"]["title"]: e for e in d["spec"]["elements"].values()}
     bad = 0
     for cluster in ("lab", "dev", "tool", "prod", "stage", "sla"):
@@ -118,7 +140,8 @@ def main():
             results[key] = None
             continue
         frames, errs = run_element(by_title[title], {**DEFAULTS, "cluster": cluster, "show": show, **over})
-        results[key] = rows_of(frames) if not errs else errs
+        # big is there for --time only: it has no expectations, so it is no row of the All clusters panel either.
+        results[key] = [row for row in rows_of(frames) if row.get("Cluster") != "big"] if not errs else errs
     problems = expect.check(results)
     for p in problems:
         print("FAIL -", p)

@@ -1,5 +1,5 @@
-"""Prints the synthetic scenario of one cluster (lab, dev, tool, prod, stage or sla) in Prometheus text format; a second argument
-"exporter" prints only kubescape-findings-exporter's series (lab's second scrape: an exporter restart), "baseline"
+"""Prints the synthetic scenario of one cluster (lab, dev, tool, prod, stage, sla or big) in Prometheus text format; a
+second argument "exporter" prints only kubescape-findings-exporter's series (lab's second scrape: an exporter restart), "baseline"
 prints the cluster's state a day ago as OpenMetrics with a sample every minute from now-26h to now-22h, for
 env/backfill.sh (lab: one case of every Changes reason; prod: the exporter only, a partial baseline). Each workload,
 CVE and comment below names the case it covers; checks/expect.py holds what the dashboard must show for it.
@@ -45,6 +45,35 @@ if cluster not in ("lab", "dev"):  # tool and prod: keycloak only, with only CVE
     IMAGES = {"b": IMAGES["b"]}
 
 baseline = len(sys.argv) > 2 and sys.argv[2] == "baseline"
+if cluster == "big":
+    # A cluster of real size, generated: for timing the panels (run_queries.py --time), not for expectations. 50
+    # images of 150 CVE rows each (7,500), 13 of them loaded, 125 workload containers (1,600 loaded rows), a CVE in
+    # 30 on KEV, an EPSS score for every CVE, 40 exposed workloads. Neighbouring images share a third of their CVEs.
+    # Not larger: with 60 images the Changes panels pass Grafana's limit of 100,000 input cells per SQL expression.
+    # A day ago a few things differed, as on a normal day: app0 ran an older image (some CVEs came, some went), a few
+    # CVEs were not on KEV yet, one workload did not exist and another one has gone since.
+    def image_cves(n, key, shift=0):
+        rows = []
+        for j in range(shift, shift + 150):
+            i = n * 100 + j
+            sev = "critical" if i % 10 == 0 else "high" if i % 10 < 4 else "medium"
+            kev = i % 30 == 0 and not (baseline and i % 300 == 0)
+            rows.append((f"CVE-2025-{i:05d}", key, sev, f"pkg{j % 40}", f"1.0.{j}", f"1.1.{j}" if j % 5 < 3 else "",
+                         j % 12 == 0, (i % 100) / 400, kev))
+        return rows
+    IMAGES, CVES, WORKLOADS = {}, [], []
+    for n in range(50):
+        key = "o0" if baseline and n == 0 else f"i{n}"
+        D[key] = "sha256:" + f"{n + (1000 if key == 'o0' else 0):064x}"
+        IMAGES[key] = (f"app{n}", "1.9" if key == "o0" else "2.0")
+        CVES += image_cves(n, key, 7 if key == "o0" else 0)
+    for w in range(125):
+        if w == (123 if baseline else 124):
+            continue
+        key = "o0" if baseline and w % 50 == 0 else f"i{w % 50}"
+        WORKLOADS.append((f"ns{w % 25}", f"app{w}", "Deployment", "deployment", "main", f"app{w}-7f6d-abcde", key))
+    EXPOSURE = [(f"ns{w % 25}", f"app{w}", "Deployment", "HTTPRoute", "gateway/public", f"app{w}.big.example", "public")
+                for w in range(40)]
 if baseline and cluster == "lab":  # lab a day ago: one case of every change reason on the Changes tab
     IMAGES = {"c": IMAGES["c"], "e": ("litellm", "1.76.0"), "f": ("redis", "7.2"), "9": ("worker", "1.0")}
     # alloy ran under a name with a 12-hex suffix, as a Crossplane provider's deployment is named after its revision
@@ -217,15 +246,20 @@ if len(sys.argv) > 2 and sys.argv[2] == "exporter":
     out = [line for line in out if line.startswith("kubescape_")]
 if baseline and cluster == "prod":  # prod a day ago: the exporter, but no kube-state-metrics (a partial baseline)
     out = [line for line in out if line.startswith("kubescape_cve_exporter_last_success")]
+out = list(dict.fromkeys(out))  # big: a CVE that several images share got its score and KEV listing once per image
 if baseline:
-    # OpenMetrics for promtool: the scrape labels added, families not interleaved, a sample every minute.
+    # OpenMetrics for promtool: the scrape labels added, families not interleaved, a sample every minute. big: every
+    # four minutes (an instant query looks back five) and a shorter window, or its baseline is half a gigabyte; it
+    # holds for an hour after the backfill.
     rows = []
+    span = range(now - 25 * 3600 - 900, now - 23 * 3600, 240) if cluster == "big" else \
+        range(now - 26 * 3600, now - 22 * 3600, 60)
     for line in sorted(out):
         name, rest = line.split("{", 1)
         labels, value = rest.rsplit("} ", 1)
         labels = f'cluster="{cluster}",job="{cluster}",instance="vuln-www:8000"' + ("," + labels if labels else "")
         # The exporter's last success follows the sample time, so "updated N min ago" reads right at that moment.
         rows += [f"{name}{{{labels}}} {t - 60 if name.endswith('_last_success_timestamp_seconds') else value} {t}"
-                 for t in range(now - 26 * 3600, now - 22 * 3600, 60)]
+                 for t in span]
     out = rows + ["# EOF"]
 print("\n".join(out))
