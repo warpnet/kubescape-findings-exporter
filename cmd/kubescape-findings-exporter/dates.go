@@ -91,19 +91,22 @@ func loadDates(dir string) (Dates, error) {
 	return d, nil
 }
 
-// saveDates writes the cache file in dir. It is written next to the file and renamed over it, so a crash or a full
+// saveDates writes the cache file in dir.
+func saveDates(dir string, d Dates) error { return saveJSON(dir, datesFile, d) }
+
+// saveJSON writes v as the file name in dir. It is written next to the file and renamed over it, so a crash or a full
 // volume never leaves half a file behind.
-func saveDates(dir string, d Dates) error {
-	f, err := os.CreateTemp(dir, "cve-dates-*")
+func saveJSON(dir, name string, v any) error {
+	f, err := os.CreateTemp(dir, name+".*")
 	if err != nil {
 		return err
 	}
-	err = json.NewEncoder(f).Encode(d)
+	err = json.NewEncoder(f).Encode(v)
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(f.Name(), filepath.Join(dir, datesFile))
+		err = os.Rename(f.Name(), filepath.Join(dir, name))
 	}
 	if err != nil {
 		os.Remove(f.Name())

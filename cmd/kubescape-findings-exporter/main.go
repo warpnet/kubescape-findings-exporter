@@ -2,6 +2,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -61,10 +62,23 @@ func main() {
 		"SLA: time to remove a high CVE after it was published, e.g. 336h; 0 disables")
 	flag.DurationVar(&sla.Other, "sla-other", 0,
 		"SLA: time to remove any other CVE after it was published, e.g. 720h; 0 disables")
+	findingsLog := flag.Bool("findings-log", false,
+		"write the findings as JSON lines to stdout, for the cluster's log pipeline: every finding at start and every "+
+			"--snapshot-interval, and each one that opens, changes or resolves; needs --cluster-name")
+	clusterName := flag.String("cluster-name", "", "name of this cluster in every line of the findings log")
+	snapshotInterval := flag.Duration("snapshot-interval", 24*time.Hour,
+		"findings log: time between two lists of every finding")
+	resolveAfter := flag.Duration("resolve-after", time.Hour,
+		"findings log: how long a finding must be gone before it is reported as resolved; a rollout hides it for "+
+			"a while")
 	flag.Parse()
 
 	if _, ok := severityRanks[*minSeverity]; !ok {
 		slog.Error("invalid --min-severity", "value", *minSeverity)
+		os.Exit(2)
+	}
+	if *findingsLog && *clusterName == "" {
+		slog.Error("--findings-log needs --cluster-name: the lines carry no cluster label as the metrics do")
 		os.Exit(2)
 	}
 
@@ -127,6 +141,61 @@ func main() {
 	summaries := func(ctx context.Context) ([]Summary, error) {
 		return listSummaries(ctx, hc, cfg.Host, *clusterPageSize)
 	}
+
+	// The findings log: stdout holds its lines and nothing else, the exporter's own messages go to stderr (slog).
+	wrapFeed := func(fn func(context.Context) error) func(context.Context) error { return fn }
+	logFindings := func() {}
+	if *findingsLog {
+		feeds := 0
+		for _, u := range []string{*epssURL, *kevURL, *euvdURL} {
+			if u != "" {
+				feeds++
+			}
+		}
+		var feedsTried <-chan struct{}
+		wrapFeed, feedsTried = firstAttempts(feeds)
+		var st State
+		if *cacheDir != "" {
+			// As with the dates: a broken file costs the history, it must not keep the exporter down.
+			if st, err = loadState(*cacheDir); err != nil {
+				slog.Warn("read the findings log state, starting without it", "err", err)
+			}
+		}
+		tracker := NewTracker(*clusterName, *resolveAfter, *snapshotInterval, st)
+		out := bufio.NewWriter(os.Stdout)
+		logFindings = func() {
+			select {
+			case <-feedsTried:
+			default:
+				// A round without the exploited lists would be followed by a wave of changes once they arrive.
+				return
+			}
+			events := tracker.Round(collector.Records(), time.Now())
+			err := writeEvents(out, events)
+			if err == nil {
+				err = out.Flush()
+			}
+			if err != nil {
+				// A pipe that is gone does not come back: restart instead of tracking what nobody reads.
+				slog.Error("write the findings log", "err", err)
+				os.Exit(1)
+			}
+			if *cacheDir != "" {
+				if err := saveState(*cacheDir, tracker.State()); err != nil {
+					slog.Error("write the findings log state", "err", err)
+				}
+			}
+			if len(events) > 0 {
+				n := map[string]int{}
+				for _, e := range events {
+					n[e.Action]++
+				}
+				slog.Info("wrote findings", "snapshot", n["snapshot"], "opened", n["opened"], "changed", n["changed"],
+					"resolved", n["resolved"])
+			}
+		}
+	}
+
 	go func() {
 		for {
 			// A list may take at most one interval.
@@ -137,6 +206,7 @@ func main() {
 					"relevant", len(s.Relevant), "exposures", len(s.Exposures),
 					"posture_failed", len(s.Posture.Failed), "posture_controls", len(s.Posture.Severity))
 				persist()
+				logFindings()
 			}
 			select {
 			case <-ctx.Done():
@@ -149,34 +219,34 @@ func main() {
 	// The feeds come from the internet, not from the API server: a plain client, not the in-cluster one.
 	feedClient := &http.Client{Timeout: 5 * time.Minute}
 	if *epssURL != "" {
-		go feedLoop(ctx, "epss", *feedInterval, func(ctx context.Context) error {
+		go feedLoop(ctx, "epss", *feedInterval, wrapFeed(func(ctx context.Context) error {
 			f, err := fetchFeed(ctx, feedClient, *epssURL, parseEPSS)
 			if err == nil {
 				collector.SetEPSS(f, time.Now())
 				slog.Info("downloaded feed", "feed", "epss", "cves", len(f.Scores), "published", f.Date)
 			}
 			return err
-		})
+		}))
 	}
 	if *kevURL != "" {
-		go feedLoop(ctx, "kev", *feedInterval, func(ctx context.Context) error {
+		go feedLoop(ctx, "kev", *feedInterval, wrapFeed(func(ctx context.Context) error {
 			f, err := fetchFeed(ctx, feedClient, *kevURL, parseKEV)
 			if err == nil {
 				collector.SetKEV(f, time.Now())
 				slog.Info("downloaded feed", "feed", "kev", "cves", len(f.Entries), "published", f.Released)
 			}
 			return err
-		})
+		}))
 	}
 	if *euvdURL != "" {
-		go feedLoop(ctx, "euvd", *feedInterval, func(ctx context.Context) error {
+		go feedLoop(ctx, "euvd", *feedInterval, wrapFeed(func(ctx context.Context) error {
 			f, err := fetchFeed(ctx, feedClient, *euvdURL, parseEUVD)
 			if err == nil {
 				collector.SetEUVD(f, time.Now())
 				slog.Info("downloaded feed", "feed", "euvd", "cves", len(f.Entries))
 			}
 			return err
-		})
+		}))
 	}
 
 	if *cveURL != "" {

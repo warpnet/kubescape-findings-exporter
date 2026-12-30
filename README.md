@@ -154,6 +154,87 @@ shows it in the Due column and `VulnerabilityRelevantOverdue` fires when it has 
   thousand CVEs. Without `persistence` it asks again after every restart and the alert resolves until the dates are
   back and its `for: 1h` has passed again. Enable it if you page on the alert.
 
+## Findings log
+
+The metrics need Prometheus to be read. For a SOC, or anyone who wants the findings somewhere else, the exporter can
+also write them as JSON lines to its stdout. It sends them nowhere itself: whatever ships the cluster's container
+logs (Fluent Bit, Vector, Alloy, a vendor's collector) picks them up like any other log, and the receiving side
+parses each line as JSON. Off by default:
+
+```yaml
+findingsLog:
+  enabled: true
+  clusterName: prod        # required: the name of this cluster in every line
+  snapshotInterval: 24h    # how often every finding is listed
+  resolveAfter: 1h         # how long a finding must be gone before it is reported as resolved
+persistence:
+  enabled: true            # recommended, see below
+```
+
+A finding is one CVE that a running container of a Deployment, StatefulSet or DaemonSet loads: the same finding as
+`kubescape_workload_finding`, but one per container and CVE whatever image digest it runs. Each line is one event
+(`event.action`):
+
+| Event | When |
+|-------|------|
+| `snapshot` | Every tracked finding, at start and every `snapshotInterval`. All lines of one list share `round`. |
+| `opened` | A finding that was not there at the previous refresh. |
+| `changed` | Its priority, severity, exploited listing, exposure, image digest, packages or fixed versions changed. |
+| `resolved` | The finding has been gone for `resolveAfter`. |
+
+- **Enable `persistence` with it.** The exporter then keeps the tracked findings on the volume
+  (`findings-log.json`). Without a volume a restart starts over: the first list is a snapshot, nothing is
+  `resolved` for what went away while the exporter was down, and `first_seen` starts again. The newest snapshot is
+  then the truth: a finding that is not in it is gone.
+- `resolved` waits because a rollout hides a finding: it is absent until Kubescape knows what the new image loads.
+  A finding that is back within `resolveAfter` is at most `changed` (another digest). The `resolved` line is
+  written that much later than the fix; `last_seen` on it is the last refresh that had the finding.
+- The first list waits until the EPSS, KEV and EUVD feeds were each tried once, so it is not followed by a wave of
+  `changed` when they arrive. A change in a feed is reported at the next refresh (`--interval`, 5 minutes).
+- A failed refresh writes nothing; the next good one is compared with the last good one.
+- A finding with several packages writes one line per package, so every line is flat. A change of the EPSS score
+  alone is not an event (it moves daily), nor is a date that becomes known; both are in the next snapshot.
+- Only findings are written to stdout. The exporter's own messages go to stderr, so ship the `stdout` stream of the
+  container, or drop the lines that are not JSON with `"event.dataset":"kubescape.finding"`.
+
+```json
+{"@timestamp":"2026-12-30T10:15:00Z","event.kind":"state","event.action":"opened",
+ "event.dataset":"kubescape.finding","vulnerability.id":"CVE-2024-1234","vulnerability.severity":"critical",
+ "vulnerability.published":"2024-03-01T00:00:00Z","vulnerability.scanner.vendor":"Kubescape",
+ "orchestrator.cluster.name":"prod","orchestrator.namespace":"payments",
+ "orchestrator.resource.type":"Deployment","orchestrator.resource.name":"api","container.name":"api",
+ "container.image.name":"registry.example/api","container.image.tag":"1.4",
+ "container.image.hash.all":["sha256:ab12..."],"package.name":"openssl","package.version":"3.0.1",
+ "package.fixed_version":"3.0.13","priority":1,"kev.listed":true,"kev.source":"cisa,enisa",
+ "euvd.id":"EUVD-2024-0001","ransomware":"unknown","exposed":true,"epss.score":0.42,
+ "due":"2024-03-08T00:00:00Z","sla":"critical","first_seen":"2026-12-30T10:15:00Z",
+ "round":"2026-12-30T10:15:00Z"}
+```
+
+(One line in the log; wrapped here.) The names follow the Elastic Common Schema where it has one. A field that is
+not known is absent, not empty.
+
+| Field | Meaning |
+|-------|---------|
+| `@timestamp`, `round` | when the line was written; the same on every line of one refresh |
+| `event.action` | `snapshot`, `opened`, `changed` or `resolved` |
+| `event.kind`, `event.dataset` | always `state` and `kubescape.finding` |
+| `vulnerability.id`, `vulnerability.severity` | the CVE (or GHSA, GO) ID and its severity |
+| `vulnerability.published` | when the CVE was published, once the exporter has looked it up |
+| `orchestrator.cluster.name` | `findingsLog.clusterName` |
+| `orchestrator.namespace`, `orchestrator.resource.type`, `orchestrator.resource.name`, `container.name` | the workload container that loads the CVE |
+| `container.image.name`, `container.image.tag`, `container.image.hash.all` | its image; two digests during a rollout |
+| `package.name`, `package.version`, `package.fixed_version` | the loaded package; the last one only with a fix |
+| `priority` | 1 (exploited and exposed) to 7, as the `priority` label of `kubescape_workload_finding` |
+| `kev.listed`, `kev.source`, `euvd.id`, `ransomware` | listed as exploited, by whom (`cisa`, `enisa`), and what the lists say |
+| `exposed` | the workload is reachable through a Gateway, Ingress or LoadBalancer |
+| `epss.score` | the EPSS score, 0 to 1 |
+| `due`, `sla` | the SLA deadline and the term that set it, with [SLA](#sla) terms set |
+| `first_seen` | when this exporter first saw the finding, which is not when the CVE entered the image |
+| `last_seen` | on `resolved` only: the last refresh that had the finding |
+
+The fields are an interface: later versions add fields and do not rename them.
+
 ## Metrics
 
 The `kubescape_cve_exporter_*` metric names keep the old prefix on purpose, so existing dashboards and alerts keep working.
@@ -286,6 +367,9 @@ dates, and rebuilt as a whole when the snapshot, one of those feeds or a date ch
 | `--sections-url` | `https://github.com/kubescape/regolibrary/releases/download/v2.0.39/frameworks` (empty: no section series) |
 | `--sla-exploited`, `--sla-critical`, `--sla-high`, `--sla-other` | `0` (off); see [SLA](#sla) |
 | `--cache-dir` | empty (no cache, no fix-seen dates); a directory on a persistent volume |
+| `--findings-log` | off; writes the [findings log](#findings-log) to stdout |
+| `--cluster-name` | empty; required with `--findings-log` |
+| `--snapshot-interval`, `--resolve-after` | `24h`, `1h`; see [Findings log](#findings-log) |
 
 The EPSS, KEV, EUVD, frameworks and sections feeds are downloaded from the internet at start and every
 `--feed-interval`; a failed download keeps the previous data. An EPSS or KEV file without its publication date

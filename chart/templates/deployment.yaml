@@ -52,6 +52,12 @@ spec:
             {{- if .Values.persistence.enabled }}
             - --cache-dir=/cache
             {{- end }}
+            {{- if .Values.findingsLog.enabled }}
+            - --findings-log
+            - --cluster-name={{ required "findingsLog.clusterName is required when findingsLog.enabled is set" .Values.findingsLog.clusterName }}
+            - --snapshot-interval={{ .Values.findingsLog.snapshotInterval }}
+            - --resolve-after={{ .Values.findingsLog.resolveAfter }}
+            {{- end }}
           env:
             # The garbage collector works harder near the memory limit instead of the pod being OOM-killed while a
             # page of large manifests is decoded.

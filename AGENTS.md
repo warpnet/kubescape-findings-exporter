@@ -58,6 +58,14 @@ request title and commits.
   half-built series set. The dates per CVE (published, fix seen) are the one exception: they fill in as the exporter
   looks them up, and a consumer reads a missing date as "not known yet", never as zero.
 
+## Findings log
+
+- With `--findings-log` stdout holds findings only. Nothing else ever writes to stdout: messages go through `slog`,
+  which writes to stderr.
+- The JSON names of a line (`Event` in `findingslog.go`) are an interface someone parses. Add a field, never rename
+  one, and put a new field in the table in the README.
+- A failed refresh writes nothing, and a restart or a rollout is never reported as "everything new" or "resolved".
+
 ## Chart
 
 - `chart/files/rules.yaml` is **not templated by Helm**, so its Prometheus templates (`{{ $labels.x }}`) stay literal.
