@@ -52,6 +52,8 @@ RV_METRIC = "kubescape:workload_vulnerability_relevant:joined"
 RV_LABELS = ("namespace", "workload", "container", "digest", "cve", "package", "version", "image", "tag", "severity",
              "fixed_version", "fix_state")
 FIXED_LABELS = ("image", "tag", "digest", "cve", "severity", "package", "version", "fixed_version")
+FINDING_LABELS = ("namespace", "workload", "container", "cve", "severity", "fixable", "kev", "exposed", "epss_high",
+                  "priority")
 
 
 def _vars_are(values):
@@ -103,6 +105,11 @@ FACTS = {
     "PR": (REL_LABELS, f'kubescape_workload_vulnerability_relevant{{{C}, {NS}, {WL}, cve=~"$cve"}} '
                       f'and on (cluster, digest) kubescape_image_info{{{C}, image=~"$image"}} '
                       f'and on (cluster, namespace, workload, container, digest) {WLD}'),
+    # The exporter's findings: a loaded CVE of a running container with what decides its urgency, as the alerts
+    # select it. One definition of "counts", "exploitable" and "exposed" for the alerts and the panels that mirror
+    # them. The finding has no image label, hence the join for the Image filter.
+    "PF": (FINDING_LABELS, f'kubescape_workload_finding{{{C}, {NS}, {WL}, cve=~"$cve", severity=~"$severity"}} '
+                           f'and on (cluster, digest) kubescape_image_info{{{C}, image=~"$image"}}'),
     # Workload containers and their digests.
     "PW": (("namespace", "workload", "workload_type", "container", "digest"), WLD),
     # Init containers of the selected workloads: they run briefly at start, so nothing of their image is loaded.
@@ -147,6 +154,7 @@ FACTS = {
 # PRV without the image, CVE and severity filters (see with_views(unfiltered=True)).
 FACTS["PRV0"] = (RV_LABELS, f"{RV_METRIC}{{{C}, {NS}, {WL}}} and on (cluster, namespace, workload, container, digest) "
                             f"{WLD}")
+FACTS["PF0"] = (FINDING_LABELS, f"kubescape_workload_finding{{{C}, {NS}, {WL}}}")
 
 
 def hidden(ref):
@@ -196,17 +204,27 @@ VIEWS = {
     "ini": "SELECT DISTINCT namespace, workload, container FROM PIC WHERE __value__ >= 0",
     "u": "SELECT DISTINCT namespace, workload, container, image FROM PU WHERE __value__ >= 0",
     # Loaded CVEs with the image's severity and fix (the recording rule RV_METRIC joined them).
+    # One row per container and CVE: during a rollout two digests have the same CVE, the more urgent one counts.
+    # prio is the exporter's priority (1 most urgent, 7 nothing that alerts); xpl: on KEV or an EPSS at the alert's
+    # threshold.
+    "f": "SELECT namespace, workload, container, cve, "
+         "MAX(CASE severity WHEN 'critical' THEN 3 WHEN 'high' THEN 2 WHEN 'medium' THEN 1 ELSE 0 END) AS sevr, "
+         "MAX(CASE WHEN fixable = 'true' THEN 1 ELSE 0 END) AS fix, MAX(CASE WHEN kev = 'true' THEN 1 ELSE 0 END) AS kev, "
+         "MAX(CASE WHEN exposed = 'true' THEN 1 ELSE 0 END) AS exp, "
+         "MAX(CASE WHEN kev = 'true' OR epss_high = 'true' THEN 1 ELSE 0 END) AS xpl, "
+         "MIN(CAST(priority AS SIGNED)) AS prio FROM PF WHERE __value__ >= 0 "
+         "GROUP BY namespace, workload, container, cve",
     "rv": "SELECT namespace, workload, container, digest, cve, package, version, image, COALESCE(tag, '') AS tag, "
           "severity, COALESCE(fixed_version, '') AS fixed_version, COALESCE(fix_state, '') AS fix_state FROM PRV "
           "WHERE __value__ >= 0",
 }
-VIEW_FACT = {"v": "PV", "va": "PVA", "vf": "PVF", "rv": "PRV", "w": "PW", "i": "PI", "e": "PE", "k": "PK", "x": "PX",
+VIEW_FACT = {"v": "PV", "va": "PVA", "vf": "PVF", "rv": "PRV", "f": "PF", "w": "PW", "i": "PI", "e": "PE", "k": "PK", "x": "PX",
              "al": "PAL", "alp": "PAL", "h": "PH", "n": "PN", "ini": "PIC", "u": "PU"}
 VIEW_DEPS = {}
 
 
-# A variant of PRV without the image, CVE and severity filters, for panels driven by the alerts.
-UNFILTERED = {"PRV": "PRV0"}
+# Variants of PRV and PF without the image, CVE and severity filters, for panels driven by the alerts.
+UNFILTERED = {"PRV": "PRV0", "PF": "PF0"}
 
 
 # Columns that may be missing on a series (Prometheus drops empty labels).
@@ -673,7 +691,6 @@ FROM v"""
                  + [sql(s)], html("Exposure"), "No data", header=False)
 
 
-EXPLOITABLE = f"SELECT cve FROM k UNION SELECT cve FROM e WHERE epss >= {EPSS_MIN}"
 EXPOSED_WL = "SELECT DISTINCT namespace, workload FROM x"
 # Step 4 is exploitable AND exposed: "Exposed" alone read as the Exposure status card's count (any loaded critical or
 # KEV behind an entry point), which is a different set.
@@ -711,19 +728,13 @@ def funnel_column(i):
 
 
 def funnel():
-    w, refs = with_views("rv", "va", "e", "k", "x", cols={"rv": ("namespace", "workload", "cve", "severity", "fix_state"),
-                                                         "va": ("cve", "severity", "fix_state")})
+    w, refs = with_views("f", "va", "x", cols={"va": ("cve", "severity", "fix_state")})
     # Aggregates over two derived tables, not scalar subqueries: Grafana's SQL engine fails on many of those.
     s = f"""{w}, cf AS (
   SELECT cve, MAX({sev_rank('severity')}) AS sevr, MAX(CASE WHEN fix_state = 'fixed' THEN 1 ELSE 0 END) AS fix_all
   FROM va WHERE severity IN ('critical', 'high') GROUP BY cve),
-ex AS ({EXPLOITABLE}),
-rf AS (
-  SELECT rv.cve, MAX({sev_rank('rv.severity')}) AS sevr, MAX(CASE WHEN rv.fix_state = 'fixed' THEN 1 ELSE 0 END) AS fix,
-    MAX(CASE WHEN xw.workload IS NULL THEN 0 ELSE 1 END) AS exp, MAX(CASE WHEN ex.cve IS NULL THEN 0 ELSE 1 END) AS xpl
-  FROM rv LEFT JOIN ({EXPOSED_WL}) AS xw ON xw.namespace = rv.namespace AND xw.workload = rv.workload
-  LEFT JOIN ex ON ex.cve = rv.cve
-  WHERE rv.severity IN ('critical', 'high') GROUP BY rv.cve),
+rf AS (SELECT cve, MAX(sevr) AS sevr, MAX(fix) AS fix, MAX(exp) AS exp, MAX(xpl) AS xpl FROM f WHERE sevr >= 2
+  GROUP BY cve),
 a1 AS (SELECT COUNT(*) AS n1, COALESCE(SUM(fix_all), 0) AS f1, COALESCE(SUM(CASE WHEN sevr = 3 THEN 1 ELSE 0 END), 0)
     AS c1 FROM cf),
 a2 AS (SELECT COUNT(*) AS n2, COALESCE(SUM(fix), 0) AS f2, COALESCE(SUM(CASE WHEN sevr = 3 THEN 1 ELSE 0 END), 0) AS c2,
@@ -816,8 +827,7 @@ SELECT * FROM o ORDER BY a DESC, g, sv DESC, xw, Workload, CVE LIMIT 8"""
 def todo():
     # Unfiltered facts: the rows come from the alerts, which know no image, CVE or severity filter; with filtered
     # facts the chips and the CVE column went half empty ("see the alert") while the rows stayed.
-    w, refs = with_views("al", "rv", "e", "k", "x", unfiltered=True,
-                         cols={"rv": ("namespace", "workload", "container", "cve", "severity")})
+    w, refs = with_views("al", "f", "e", "k", "x", unfiltered=True)
     s = f"""{w}, td AS (
   SELECT namespace, workload, container,
     MAX(CASE severity WHEN 'critical' THEN 3 WHEN 'warning' THEN 2 ELSE 1 END) AS sevr,
@@ -828,17 +838,16 @@ def todo():
     MAX(CASE WHEN alertname = 'VulnerabilityRelevantCriticalUnfixed' THEN 1 ELSE 0 END) AS a_unfix
   FROM al GROUP BY namespace, workload, container),
 rc AS (
-  SELECT DISTINCT rv.namespace, rv.workload, rv.container, rv.cve, rv.severity,
-    CASE WHEN k.cve IS NULL THEN 0 ELSE 1 END AS kev, COALESCE(k.ransom, 0) AS ransom, COALESCE(e.epss, -1) AS epss
-  FROM rv LEFT JOIN k ON k.cve = rv.cve LEFT JOIN e ON e.cve = rv.cve),
+  SELECT f.namespace, f.workload, f.container, f.cve, f.prio, COALESCE(k.ransom, 0) AS ransom,
+    COALESCE(e.epss, -1) AS epss
+  FROM f LEFT JOIN k ON k.cve = f.cve LEFT JOIN e ON e.cve = f.cve),
 trig AS (
-  SELECT rc.*, ROW_NUMBER() OVER (PARTITION BY namespace, workload, container
-    ORDER BY kev DESC, epss DESC, {sev_rank('severity')} DESC, cve) AS rn
-  FROM rc WHERE kev = 1 OR epss >= {EPSS_MIN} OR severity = 'critical'),
+  SELECT rc.*, ROW_NUMBER() OVER (PARTITION BY namespace, workload, container ORDER BY prio, epss DESC, cve) AS rn
+  FROM rc WHERE prio < 7),
 tc AS (SELECT namespace, workload, container, COUNT(*) AS n, MAX(CASE WHEN rn = 1 THEN cve END) AS first_cve
   FROM trig GROUP BY namespace, workload, container),
-me AS (SELECT namespace, workload, container, MAX(epss) AS epss, COUNT(*) AS n, MAX(ransom) AS ransom FROM rc
-  GROUP BY namespace, workload, container),
+me AS (SELECT namespace, workload, container, MAX(epss) AS epss, COUNT(*) AS n, MAX(ransom) AS ransom,
+    MIN(prio) AS prio FROM rc GROUP BY namespace, workload, container),
 acc AS (SELECT namespace, workload, MAX(CASE access WHEN 'public' THEN 3 WHEN 'restricted' THEN 2 ELSE 1 END) AS a
   FROM x GROUP BY namespace, workload)
 SELECT td.sevr AS sevrank,
@@ -860,12 +869,15 @@ FROM td
 LEFT JOIN tc ON tc.namespace = td.namespace AND tc.workload = td.workload AND tc.container = td.container
 LEFT JOIN me ON me.namespace = td.namespace AND me.workload = td.workload AND me.container = td.container
 LEFT JOIN acc ON acc.namespace = td.namespace AND acc.workload = td.workload
-ORDER BY td.sevr DESC, td.a_kev DESC, COALESCE(acc.a, 0) DESC, COALESCE(me.epss, -1) DESC, td.a_fix DESC,
-  td.namespace, td.workload, td.container"""
-    # Within one alert severity the most urgent row first: KEV, then the most open exposure, then EPSS, then a
-    # fixable critical. Sorting by name put a plain "fix" row above the KEV + EPSS 94% rows (seen 2026-11-13).
-    return table("To do today", "One row per workload container with a firing vulnerability alert: critical alerts "
-                 "first, then KEV, exposure, EPSS and a fixable critical. Follows Namespace and Workload only: the "
+ORDER BY COALESCE(me.prio, 8), td.sevr DESC, td.a_kev DESC, COALESCE(acc.a, 0) DESC, COALESCE(me.epss, -1) DESC,
+  td.a_fix DESC, td.namespace, td.workload, td.container"""
+    # The exporter's priority of the container's most urgent loaded CVE first, so the order is the alerts' own (a
+    # row whose alert still fires while the data no longer holds its CVEs comes last). Then as before: the alert
+    # severity, KEV, the most open exposure, EPSS, a fixable critical. Sorting by name put a plain "fix" row above
+    # the KEV + EPSS 94% rows (seen 2026-11-13).
+    return table("To do today", "One row per workload container with a firing vulnerability alert, by the priority "
+                 "of its most urgent loaded CVE: exploited and exposed, critical and exposed, exploited, an EPSS of "
+                 "10% or more, a critical with a fix, a critical without. Follows Namespace and Workload only: the "
                  "alerts know no image, CVE or severity filter. "
                  "KEV: a loaded CVE is exploited in the wild. EPSS: the highest chance of exploitation in the next "
                  "30 days among its loaded CVEs. public / restricted / unknown: how it can be "
@@ -1027,23 +1039,17 @@ SHOWN_CVES = show_union(
 
 def workloads_table():
     """Loaded and all CVEs per severity side by side, riskiest first."""
-    w, refs = with_views("rv", "va", "w", "e", "k", "x", "ini", cols={
-        "rv": ("namespace", "workload", "container", "cve", "severity", "fix_state"),
-        "va": ("digest", "cve", "severity")})
+    w, refs = with_views("f", "va", "w", "e", "x", "ini", cols={"va": ("digest", "cve", "severity")})
     counts = ", ".join(f"SUM(CASE WHEN sevr = {r} THEN 1 ELSE 0 END) AS {c}" for r, c in ((3, "c"), (2, "h"), (1, "m")))
-    s = f"""{w}, lc AS (SELECT namespace, workload, container, cve, MAX({sev_rank('severity')}) AS sevr,
-    MAX(CASE WHEN fix_state = 'fixed' THEN 1 ELSE 0 END) AS fixed FROM rv GROUP BY namespace, workload, container, cve),
-ac AS (SELECT w.namespace, w.workload, w.container, v.cve, MAX({sev_rank('v.severity')}) AS sevr
+    s = f"""{w}, ac AS (SELECT w.namespace, w.workload, w.container, v.cve, MAX({sev_rank('v.severity')}) AS sevr
   FROM w JOIN va AS v ON v.digest = w.digest GROUP BY w.namespace, w.workload, w.container, v.cve),
-ln AS (SELECT lc.namespace, lc.workload, lc.container, {counts}, SUM(fixed) AS fixable,
-    COUNT(DISTINCT CASE WHEN k.cve IS NOT NULL THEN lc.cve END) AS kev, MAX(COALESCE(e.epss, -1)) AS epss
-  FROM lc LEFT JOIN k ON k.cve = lc.cve LEFT JOIN e ON e.cve = lc.cve GROUP BY lc.namespace, lc.workload, lc.container),
+ln AS (SELECT f.namespace, f.workload, f.container, {counts}, SUM(f.fix) AS fixable, SUM(f.kev) AS kev,
+    MIN(f.prio) AS prio, MAX(COALESCE(e.epss, -1)) AS epss
+  FROM f LEFT JOIN e ON e.cve = f.cve GROUP BY f.namespace, f.workload, f.container),
 an AS (SELECT namespace, workload, container, {counts} FROM ac GROUP BY namespace, workload, container),
 acc AS (SELECT namespace, workload, MAX({ACCESS_RANK}) AS a FROM x GROUP BY namespace, workload)
-SELECT CASE WHEN COALESCE(ln.kev, 0) > 0 THEN 1 ELSE 0 END AS kev_sort, COALESCE(acc.a, 0) AS exp_sort, COALESCE(ln.c, 0) AS c_sort,
+SELECT COALESCE(ln.prio, 8) AS prio_sort, COALESCE(acc.a, 0) AS exp_sort, COALESCE(ln.c, 0) AS c_sort,
   COALESCE(ln.h, 0) AS h_sort,
-  CASE WHEN COALESCE(acc.a, 0) > 0 AND COALESCE(ln.c, 0) > 0 THEN 1 ELSE 0 END AS xc_sort,
-  CASE WHEN ln.epss >= {EPSS_MIN} THEN 1 ELSE 0 END AS epss_sort,
   an.namespace AS Namespace,
   an.workload AS Workload,
   CONCAT(an.container, CASE WHEN ini.container IS NULL THEN '' ELSE CONCAT(' ', {chip('init', NEUTRAL)}) END)
@@ -1058,14 +1064,15 @@ FROM an
 LEFT JOIN ln ON ln.namespace = an.namespace AND ln.workload = an.workload AND ln.container = an.container
 LEFT JOIN acc ON acc.namespace = an.namespace AND acc.workload = an.workload
 LEFT JOIN ini ON ini.namespace = an.namespace AND ini.workload = an.workload AND ini.container = an.container
-ORDER BY kev_sort DESC, xc_sort DESC, c_sort DESC, epss_sort DESC, exp_sort DESC, h_sort DESC, an.namespace,
-  an.workload, an.container"""
-    # The order follows the alerts: KEV, an exposed critical, criticals, a high EPSS, then exposure alone (which
-    # fires nothing by itself) and highs. Exposure before criticals put a restricted workload with one high above an
-    # internal one with two criticals (seen 2026-11-13).
+ORDER BY prio_sort, c_sort DESC, exp_sort DESC, h_sort DESC, an.namespace, an.workload, an.container"""
+    # The order is the exporter's priority of the container's most urgent loaded CVE, as To do today and the alerts:
+    # KEV and exposed, an exposed critical, KEV, a high EPSS, a critical with a fix, a critical without. Then the
+    # number of criticals, exposure alone (which fires nothing by itself) and highs. Exposure before criticals put a
+    # restricted workload with one high above an internal one with two criticals (seen 2026-11-13).
     cols = ["Loaded", "All"]
-    return table("Workloads", "One row per workload container with a CVE in its image, riskiest first: a loaded KEV "
-                 "CVE, an exposed loaded critical, loaded criticals, an EPSS of 10% or more, exposure, loaded highs. "
+    return table("Workloads", "One row per workload container with a CVE in its image, by the priority of its most "
+                 "urgent loaded CVE: exploited and exposed, critical and exposed, exploited, an EPSS of 10% or more, "
+                 "a critical with a fix, a critical without; then loaded criticals, exposure, loaded highs. "
                  "init: an init container, which runs briefly "
                  "at start, so nothing of its image is loaded. KEV: loaded CVEs on CISA's Known Exploited "
                  "Vulnerabilities list. EPSS: the highest chance of exploitation in the next 30 days among its "
@@ -1076,7 +1083,7 @@ ORDER BY kev_sort DESC, xc_sort DESC, c_sort DESC, epss_sort DESC, exp_sort DESC
                  "internal when there is none. Click a workload to select it.", refs + [sql(s)],
                  html("Container", "Exposure", "KEV", *cols)
                  + [dlink("Workload", "Workloads", namespace=fld("Namespace"), workload=fld("Workload"))]
-                 + hide("kev_sort", "exp_sort", "c_sort", "h_sort", "xc_sort", "epss_sort")
+                 + hide("prio_sort", "exp_sort", "c_sort", "h_sort")
                  + [by("EPSS", {"id": "unit", "value": "percentunit"}, {"id": "decimals", "value": 0},
                        {"id": "noValue", "value": "–"}, {"id": "custom.cellOptions", "value": {"type": "color-text"}},
                        {"id": "color", "value": {"mode": "thresholds"}},

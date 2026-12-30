@@ -34,12 +34,14 @@
 
 - name: kubescape-vulnerabilities
   rules:
-    # One alert per workload container, not per CVE. The relevant series carries no severity or fix: the image series
-    # selects them, with `and` instead of a group_left join, which would fail on duplicate series. for: 1h covers a
-    # rollout, while the new image is scanned and its relevancy is still incomplete. keep_firing_for covers an
-    # exporter restart: its series are gone until the new pod's first list. Deployments, StatefulSets and DaemonSets
-    # only, as the dashboard: a Job gets a new name every run, so each run would read as a new and then a resolved
-    # workload; its image alerts through the image's long-running workloads.
+    # One alert per workload container, not per CVE; the value is its number of CVEs. Every alert is a selector on
+    # kubescape_workload_finding: the exporter works out per loaded CVE of a running container its severity, whether
+    # a fix exists, KEV, EPSS and exposure, so the alerts and the dashboard share one definition. max by first: after
+    # an exporter restart two pods serve the same series, and during a rollout two digests have the same CVE.
+    # for: 1h covers a rollout, while the new image is scanned and its relevancy is still incomplete. keep_firing_for
+    # covers an exporter restart: its series are gone until the new pod's first list. Deployments, StatefulSets and
+    # DaemonSets only: a Job gets a new name every run, so each run would read as a new and then a resolved workload;
+    # its image alerts through the image's long-running workloads.
     - alert: VulnerabilityRelevantCriticalFixable
       annotations:
         summary: >-
@@ -52,12 +54,9 @@
         dashboard_url: GRAFANA_URL/d/kubescape-vulnerabilities/vulnerabilities?var-cluster={{ $labels.cluster }}&var-namespace={{ $labels.namespace }}&var-workload={{ $labels.workload }}
       expr: |-
         count by (cluster, namespace, workload, container) (
-          max by (cluster, namespace, workload, container, digest, cve, package, version) (
-            kubescape_workload_vulnerability_relevant{kind=~"Deployment|StatefulSet|DaemonSet"}
+          max by (cluster, namespace, workload, container, cve) (
+            kubescape_workload_finding{severity="critical", fixable="true"}
           )
-          and on (cluster, namespace, container, digest) kubescape:container_digest:running
-          and on (cluster, digest, cve, package, version)
-          kubescape_image_vulnerability{severity="critical", fix_state="fixed"}
         ) > 0
       for: 1h
       keep_firing_for: 15m
@@ -75,21 +74,19 @@
         dashboard_url: GRAFANA_URL/d/kubescape-vulnerabilities/vulnerabilities?var-cluster={{ $labels.cluster }}&var-namespace={{ $labels.namespace }}&var-workload={{ $labels.workload }}
       expr: |-
         count by (cluster, namespace, workload, container) (
-          max by (cluster, namespace, workload, container, digest, cve, package, version) (
-            kubescape_workload_vulnerability_relevant{kind=~"Deployment|StatefulSet|DaemonSet"}
+          max by (cluster, namespace, workload, container, cve) (
+            kubescape_workload_finding{severity="critical", fixable="false"}
           )
-          and on (cluster, namespace, container, digest) kubescape:container_digest:running
-          and on (cluster, digest, cve, package, version)
-          kubescape_image_vulnerability{severity="critical", fix_state!="fixed"}
         ) > 0
       for: 1h
       keep_firing_for: 15m
       labels:
         severity: info
     # Exposure: the workload can be reached from outside the cluster through a Gateway API route, an Ingress or a
-    # LoadBalancer or NodePort Service (kubescape_workload_exposure_info). Every exposure counts, also internal
-    # gateways behind a source IP filter (access="restricted"); the dashboard shows which. Meant to inhibit the
-    # warning and info alert of the same container (see the README for the Alertmanager inhibit rule).
+    # LoadBalancer or NodePort Service (exposed="true"; kubescape_workload_exposure_info says how). Every exposure
+    # counts, also internal gateways behind a source IP filter (access="restricted"); the dashboard shows which.
+    # Meant to inhibit the warning and info alert of the same container (see the README for the Alertmanager inhibit
+    # rule).
     - alert: VulnerabilityRelevantCriticalExposed
       annotations:
         summary: >-
@@ -103,14 +100,9 @@
         dashboard_url: GRAFANA_URL/d/kubescape-vulnerabilities/vulnerabilities?var-cluster={{ $labels.cluster }}&var-namespace={{ $labels.namespace }}&var-workload={{ $labels.workload }}
       expr: |-
         count by (cluster, namespace, workload, container) (
-          max by (cluster, namespace, workload, container, digest, cve, package, version) (
-            kubescape_workload_vulnerability_relevant{kind=~"Deployment|StatefulSet|DaemonSet"}
+          max by (cluster, namespace, workload, container, cve) (
+            kubescape_workload_finding{severity="critical", exposed="true"}
           )
-          and on (cluster, namespace, container, digest) kubescape:container_digest:running
-          and on (cluster, digest, cve, package, version)
-          kubescape_image_vulnerability{severity="critical"}
-          and on (cluster, namespace, workload)
-          kubescape_workload_exposure_info
         ) > 0
       for: 1h
       keep_firing_for: 15m
@@ -133,12 +125,9 @@
         dashboard_url: GRAFANA_URL/d/kubescape-vulnerabilities/vulnerabilities?var-cluster={{ $labels.cluster }}&var-namespace={{ $labels.namespace }}&var-workload={{ $labels.workload }}
       expr: |-
         count by (cluster, namespace, workload, container) (
-          max by (cluster, namespace, workload, container, digest, cve, package, version) (
-            kubescape_workload_vulnerability_relevant{kind=~"Deployment|StatefulSet|DaemonSet"}
+          max by (cluster, namespace, workload, container, cve) (
+            kubescape_workload_finding{kev="true", exposed="true"}
           )
-          and on (cluster, namespace, container, digest) kubescape:container_digest:running
-          and on (cluster, cve) kubescape_cve_kev
-          and on (cluster, namespace, workload) kubescape_workload_exposure_info
         ) > 0
       for: 1h
       keep_firing_for: 15m
@@ -156,12 +145,9 @@
         dashboard_url: GRAFANA_URL/d/kubescape-vulnerabilities/vulnerabilities?var-cluster={{ $labels.cluster }}&var-namespace={{ $labels.namespace }}&var-workload={{ $labels.workload }}
       expr: |-
         count by (cluster, namespace, workload, container) (
-          max by (cluster, namespace, workload, container, digest, cve, package, version) (
-            kubescape_workload_vulnerability_relevant{kind=~"Deployment|StatefulSet|DaemonSet"}
+          max by (cluster, namespace, workload, container, cve) (
+            kubescape_workload_finding{kev="true", exposed="false"}
           )
-          and on (cluster, namespace, container, digest) kubescape:container_digest:running
-          and on (cluster, cve) kubescape_cve_kev
-          unless on (cluster, namespace, workload) kubescape_workload_exposure_info
         ) > 0
       for: 1h
       keep_firing_for: 15m
@@ -179,12 +165,9 @@
         dashboard_url: GRAFANA_URL/d/kubescape-vulnerabilities/vulnerabilities?var-cluster={{ $labels.cluster }}&var-namespace={{ $labels.namespace }}&var-workload={{ $labels.workload }}
       expr: |-
         count by (cluster, namespace, workload, container) (
-          max by (cluster, namespace, workload, container, digest, cve, package, version) (
-            kubescape_workload_vulnerability_relevant{kind=~"Deployment|StatefulSet|DaemonSet"}
+          max by (cluster, namespace, workload, container, cve) (
+            kubescape_workload_finding{epss_high="true", kev="false"}
           )
-          and on (cluster, namespace, container, digest) kubescape:container_digest:running
-          and on (cluster, cve) (kubescape_cve_epss_score >= 0.1)
-          unless on (cluster, cve) kubescape_cve_kev
         ) > 0
       for: 1h
       keep_firing_for: 15m

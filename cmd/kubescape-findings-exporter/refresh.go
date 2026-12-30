@@ -27,6 +27,7 @@ func refresh(ctx context.Context, c *Collector, list func(context.Context) ([]Ma
 	}
 	snap := Build(withoutIdleReplicaSets(ms, cl.Pods), minSeverity)
 	snap.Exposures = BuildExposure(cl)
+	snap.Running = cl.Running
 	snap.Posture = BuildPosture(ss)
 	c.Set(snap, time.Now())
 	return snap, nil

@@ -112,8 +112,9 @@ prometheusRule:
 | `KubescapeCveExporterFailing`, `KubescapeCveFeedStale`, `KubescapeCveFeedDataOld`, `KubescapeDailyScanMissing`, `KubescapePostureScanStale` | warning | the exporter, a feed or a Kubescape scan is stale |
 
 The vulnerability alerts only count CVEs in packages a container loads at runtime, of Deployments, StatefulSets and
-DaemonSets. To get only the critical alert for an exposed container, not also the warning or info one, add this
-Alertmanager inhibit rule:
+DaemonSets. Each one is a selector on `kubescape_workload_finding` and its value is the number of CVEs, so they need
+no kube-state-metrics. To get only the critical alert for an exposed container, not also the warning or info one,
+add this Alertmanager inhibit rule:
 
 ```yaml
 inhibit_rules:
@@ -135,6 +136,7 @@ All series have the value 1 (count them), except the timestamps and `kubescape_p
 | `kubescape_image_info` | image digest | `image`, `digest`, `tag` |
 | `kubescape_image_vulnerability` | digest, CVE, package, version | `image`, `digest`, `tag`, `cve`, `severity`, `package`, `version`, `fixed_version`, `fix_state` |
 | `kubescape_workload_vulnerability_relevant` | workload container, digest, CVE, package, version (loaded packages only) | `namespace`, `workload`, `kind`, `container`, `digest`, `cve`, `package`, `version` |
+| `kubescape_workload_finding` | running workload container, digest and loaded CVE (Deployments, StatefulSets, DaemonSets) | `namespace`, `workload`, `kind`, `container`, `digest`, `cve`, `severity`, `fixable`, `kev`, `exposed`, `epss_high`, `priority` |
 | `kubescape_cve_exporter_last_success_timestamp_seconds` | exporter | none |
 | `kubescape_cve_epss_score`, `kubescape_cve_epss_percentile` | vulnerability ID on the cluster with an EPSS score (value 0–1) | `cve` |
 | `kubescape_cve_kev` | vulnerability ID on the cluster on CISA's KEV list | `cve`, `ransomware` (`known`, `unknown`) |
@@ -150,6 +152,26 @@ All series have the value 1 (count them), except the timestamps and `kubescape_p
 
 - The relevant series has no severity or fix: join it with the image series on
   `(cluster, digest, cve, package, version)`.
+- The finding series is the relevant series worked out: what is loaded, running now and how urgent. It exists only
+  while a regular (not init) container with that namespace and name runs the digest, from the pod list of the same
+  refresh. Several packages with one CVE give one series with the highest severity and `fixable="true"` when any of
+  them has a fix; without a matching image series `severity` is `unknown`. `kev` and `epss_high` (an EPSS of 0.1 or
+  higher) use the CVE alias of a GHSA or GO ID; the score itself stays in `kubescape_cve_epss_score`, so the labels
+  only change when a CVE crosses the threshold or a list. `exposed` is any `kubescape_workload_exposure_info` of the
+  workload, whatever its `access`. `fixable`, `kev`, `exposed` and `epss_high` are `true` or `false`.
+- `priority` is the first tier that matches, for sorting; the alerts select on the other labels, because a CVE has
+  one priority but can match several alerts.
+
+  | `priority` | Condition |
+  |------------|-----------|
+  | `1` | KEV and exposed |
+  | `2` | critical and exposed |
+  | `3` | KEV, not exposed |
+  | `4` | EPSS 0.1 or higher |
+  | `5` | critical with a fix |
+  | `6` | critical without a fix |
+  | `7` | everything else |
+
 - One digest gives one set of series, whatever tags point to it; `tag` is the smallest tag Kubescape scanned it under,
   empty for an image referenced by digest only.
 - Several matches of one CVE in one package version give one series with the highest severity.
@@ -195,7 +217,9 @@ always sets it. Manifests with `spec.metadata.withRelevancy: true` (one per work
 series, the others (one per image) the image series. Kubescape keeps the manifest of a Deployment's old ReplicaSet
 until it collects it, and after a rollout that kept the image its packages would count for the running container; the
 exporter skips the manifest of a ReplicaSet without pods (`kubescape.io/instance-template-hash`). StatefulSet and
-DaemonSet revisions have no such label and are not filtered.
+DaemonSet revisions have no such label and are not filtered. The pod list of the same refresh gives the image digest
+every container runs now; the findings are built from that, the manifests and the KEV and EPSS feeds, and rebuilt as a
+whole when the snapshot or one of those feeds changes.
 
 | Flag | Default |
 |------|---------|

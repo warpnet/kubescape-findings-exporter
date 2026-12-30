@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"strconv"
 	"sync"
 	"time"
 
@@ -18,6 +19,10 @@ var (
 	relevantDesc = prometheus.NewDesc("kubescape_workload_vulnerability_relevant",
 		"CVE whose package a workload container loads at runtime.",
 		[]string{"namespace", "workload", "kind", "container", "digest", "cve", "package", "version"}, nil)
+	findingDesc = prometheus.NewDesc("kubescape_workload_finding",
+		"Loaded CVE in a running container of a Deployment, StatefulSet or DaemonSet, with what decides its urgency.",
+		[]string{"namespace", "workload", "kind", "container", "digest", "cve", "severity", "fixable", "kev", "exposed",
+			"epss_high", "priority"}, nil)
 	exposureDesc = prometheus.NewDesc("kubescape_workload_exposure_info",
 		"Workload reachable from outside the cluster, with its entry point.",
 		[]string{"namespace", "workload", "kind", "via", "gateway", "hostname", "access"}, nil)
@@ -58,6 +63,7 @@ type Collector struct {
 	mu          sync.RWMutex
 	snap        Snapshot
 	ids         map[string]string // vulnerability IDs in the snapshot → the ID to look up in the feeds
+	findings    []Finding         // rebuilt as a whole when the snapshot, KEV or EPSS changes
 	lastSuccess time.Time
 	epss        map[string]EPSS
 	kev         map[string]string
@@ -88,6 +94,7 @@ func (c *Collector) Set(s Snapshot, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.snap, c.ids, c.lastSuccess = s, ids, at
+	c.rebuildFindings()
 }
 
 // SetEPSS replaces the EPSS scores; at is the time of the download.
@@ -95,6 +102,7 @@ func (c *Collector) SetEPSS(f EPSSFeed, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.epss, c.feedAt["epss"], c.dataAt["epss"] = f.Scores, at, f.Date
+	c.rebuildFindings()
 }
 
 // SetKEV replaces the KEV catalog; at is the time of the download.
@@ -102,6 +110,15 @@ func (c *Collector) SetKEV(f KEVFeed, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.kev, c.feedAt["kev"], c.dataAt["kev"] = f.Entries, at, f.Released
+	c.rebuildFindings()
+}
+
+// rebuildFindings replaces the findings from the snapshot and the feeds as they are now. The caller holds the write
+// lock: the set changes as a whole with either input, so a scrape never sees the findings of an old snapshot next to
+// a new one, or of old feeds.
+// ponytail: the lock is held for one pass over the relevant series; build outside it and swap if scrapes ever wait.
+func (c *Collector) rebuildFindings() {
+	c.findings = BuildFindings(c.snap, c.kev, c.epss)
 }
 
 // SetFrameworks replaces the control-to-framework mapping; at is the time of the download. The CSV has no
@@ -120,7 +137,7 @@ func (c *Collector) SetSections(f SectionsFeed, at time.Time) {
 }
 
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
-	for _, d := range []*prometheus.Desc{imageInfoDesc, imageVulnDesc, relevantDesc, exposureDesc, lastSuccessDesc,
+	for _, d := range []*prometheus.Desc{imageInfoDesc, imageVulnDesc, relevantDesc, findingDesc, exposureDesc, lastSuccessDesc,
 		epssScoreDesc, epssPercentileDesc, kevDesc, feedSuccessDesc, feedDataDesc, postureResourcesDesc,
 		postureFailedDesc, postureInfoDesc, postureFrameworkDesc, postureSectionDesc, postureLastScanDesc} {
 		ch <- d
@@ -151,6 +168,11 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	}
 	for _, r := range c.snap.Relevant {
 		gauge(relevantDesc, 1, r.Namespace, r.Workload, r.Kind, r.Container, r.Digest, r.CVE, r.Package, r.Version)
+	}
+	for _, f := range c.findings {
+		gauge(findingDesc, 1, f.Namespace, f.Workload, f.Kind, f.Container, f.Digest, f.CVE, f.Severity,
+			strconv.FormatBool(f.Fixable), strconv.FormatBool(f.KEV), strconv.FormatBool(f.Exposed),
+			strconv.FormatBool(f.EPSSHigh), strconv.Itoa(f.Priority))
 	}
 	for _, e := range c.snap.Exposures {
 		gauge(exposureDesc, 1, e.Namespace, e.Workload, e.Kind, e.Via, e.Gateway, e.Hostname, e.Access)

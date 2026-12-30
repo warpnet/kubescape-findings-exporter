@@ -159,16 +159,17 @@ ransomware** when CISA knows ransomware campaigns use the CVE.
   while an exposed alert is pending), and "All clusters": the verdict of every cluster that runs the exporter, whatever
   Cluster is set to (a grey "pending: N" chip when its alerts are only pending; click one to switch to it). Green means
   checked and nothing to do, never "nothing has fired yet". Then the funnel in columns (unique critical and high CVEs:
-  in the running images, loaded, exploitable = KEV or EPSS ≥ 10%, exploitable and exposed; each step part of the one
-  before; the bar shows its share of the first, purple critical and red high; the last step is a different set from the
-  Exposure status card, which counts workloads with any loaded critical or KEV CVE behind an entry point), the top
-  namespaces, the most widespread CVEs, "Changed since yesterday" (the alert-relevant rows of the Changes tab, always
-  compared with yesterday, so it matches the verdict's line), the to-do list (one row per workload container with a
-  firing alert, with KEV / EPSS / exposure / fix chips, the worst CVE and a link to all CVEs of the workload; critical
-  alerts first, then KEV, exposure, EPSS and a fixable critical) and the ten upgrades that clear the most loaded CVEs,
-  each with the lowest version that fixes all CVEs of that package. The alerts link here with their workload selected.
-  **fixable critical** means a fixed package version exists, not that the image has a release with it; **critical
-  without fix** that none exists yet.
+  in the running images, loaded, exploitable = KEV or EPSS ≥ 10%, exploitable and exposed; the last three read the
+  exporter's `kubescape_workload_finding`, as the alerts do; each step part of the one before; the bar shows its share
+  of the first, purple critical and red high; the last step is a different set from the Exposure status card, which
+  counts workloads with any loaded critical or KEV CVE behind an entry point), the top namespaces, the most widespread
+  CVEs, "Changed since yesterday" (the alert-relevant rows of the Changes tab, always compared with yesterday, so it
+  matches the verdict's line), the to-do list (one row per workload container with a firing alert, with KEV / EPSS /
+  exposure / fix chips, the worst CVE and a link to all CVEs of the workload; sorted by the exporter's `priority` of its
+  most urgent loaded CVE: exploited and exposed, critical and exposed, exploited, EPSS ≥ 10%, a critical with a fix, a
+  critical without) and the ten upgrades that clear the most loaded CVEs, each with the lowest version that fixes all
+  CVEs of that package. The alerts link here with their workload selected. **fixable critical** means a fixed package
+  version exists, not that the image has a release with it; **critical without fix** that none exists yet.
 - **Changes**: what changed in the loaded CVEs since **Compare with** (yesterday, last week or 4 weeks ago; 28 days
   keeps the comparison inside Prometheus' 30 days) up to the end of the time range. It follows **Show**: loaded compares
   the loaded CVEs only, all also the CVEs that are in the images but not loaded, so all never shows fewer. Becoming
@@ -196,12 +197,11 @@ ransomware** when CISA knows ransomware campaigns use the CVE.
   fixed version in the installed release line.
 - **Workloads**: at the top the loaded CVEs of the selected workloads per severity (donut, with loaded of all next to
   it) and how they are reached; with all workloads selected that is the whole cluster. Below, every workload container
-  riskiest first (loaded KEV, an exposed loaded critical, loaded criticals, EPSS ≥ 10%, exposure, loaded highs: the
-  order of the alerts), with loaded and all CVEs side by side as severity bars, the number of loaded KEV CVEs, the
-  highest EPSS of its loaded CVEs (orange from 10%) and how many loaded CVEs have a fix. An `init` chip marks an init
-  container: it runs briefly at start, so nothing of its image is loaded. At the bottom the CVEs of the selection, each
-  with the smallest fixed version above the installed one; the image links to the Images tab, where you see how to fix
-  it.
+  riskiest first (by the same `priority` as the to-do list, then loaded criticals, exposure and loaded highs), with
+  loaded and all CVEs side by side as severity bars, the number of loaded KEV CVEs, the highest EPSS of its loaded CVEs
+  (orange from 10%) and how many loaded CVEs have a fix. An `init` chip marks an init container: it runs briefly at
+  start, so nothing of its image is loaded. At the bottom the CVEs of the selection, each with the smallest fixed
+  version above the installed one; the image links to the Images tab, where you see how to fix it.
 - **CVEs**: at the top the CVEs of the selection per severity (donut) and how many are on KEV, have an EPSS of 10% or
   more, have a fix and are in an exposed workload (any severity, exploitable or not). Below, one row per CVE, KEV first,
   then EPSS, then severity (a Severity label before the ID), with KEV, EPSS, the fix per package (installed version →

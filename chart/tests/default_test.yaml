@@ -223,6 +223,9 @@ tests:
           path: spec.groups[1].rules[0].annotations.dashboard_url
           pattern: ^https://grafana\.example\.com/d/kubescape-vulnerabilities/vulnerabilities\?var-cluster=\{\{ \$labels\.cluster \}\}
       - matchRegex:
+          path: spec.groups[1].rules[0].expr
+          pattern: kubescape_workload_finding\{severity="critical", fixable="true"\}
+      - matchRegex:
           path: spec.groups[1].rules[9].expr
           pattern: namespace="kubescape", cronjob="kubevuln-scheduler"
       - notMatchRegexRaw:

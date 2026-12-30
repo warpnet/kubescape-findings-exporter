@@ -170,3 +170,39 @@ kubescape_posture_framework_control{control="C-0035",framework="unmapped"} 1
 		t.Fatal(err)
 	}
 }
+
+// The findings follow the snapshot and the feeds in either order, without waiting for the next refresh.
+func TestCollectorFindings(t *testing.T) {
+	c := NewCollector()
+	c.SetKEV(KEVFeed{Entries: map[string]string{"CVE-2024-1": "known"}, Released: time.Unix(1699900000, 0)},
+		time.Unix(1700000200, 0))
+	if n := testutil.CollectAndCount(c, "kubescape_workload_finding"); n != 0 {
+		t.Fatalf("%d findings before the first snapshot, want 0", n)
+	}
+	c.Set(Snapshot{
+		ImageVulns: []ImageVuln{{"docker.io/library/nginx", digestA, "1.27", "CVE-2024-1", "critical", "openssl",
+			"3.0.1", "3.0.2", "fixed"}},
+		Relevant: []RelevantVuln{{"app", "web", "Deployment", "nginx", digestA, "CVE-2024-1", "openssl", "3.0.1"}},
+		Running:  []RunningContainer{{"app", "nginx", digestA, false}},
+	}, time.Unix(1700000000, 0))
+
+	finding := func(epssHigh, priority string) string {
+		return `
+# HELP kubescape_workload_finding Loaded CVE in a running container of a Deployment, StatefulSet or DaemonSet, with what decides its urgency.
+# TYPE kubescape_workload_finding gauge
+kubescape_workload_finding{container="nginx",cve="CVE-2024-1",digest="` + digestA + `",epss_high="` + epssHigh +
+			`",exposed="false",fixable="true",kev="true",kind="Deployment",namespace="app",priority="` + priority +
+			`",severity="critical",workload="web"} 1
+`
+	}
+	if err := testutil.CollectAndCompare(c, strings.NewReader(finding("false", "3")),
+		"kubescape_workload_finding"); err != nil {
+		t.Fatal(err)
+	}
+	c.SetEPSS(EPSSFeed{Scores: map[string]EPSS{"CVE-2024-1": {0.5, 0.95}}, Date: time.Unix(1699990000, 0)},
+		time.Unix(1700000100, 0))
+	if err := testutil.CollectAndCompare(c, strings.NewReader(finding("true", "3")),
+		"kubescape_workload_finding"); err != nil {
+		t.Fatal(err)
+	}
+}
