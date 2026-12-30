@@ -24,6 +24,7 @@ git diff --stat                    # only the dashboard you meant to change may 
 | `vulnerabilities.py`, `posture.py` | One generator per dashboard. |
 | `check.py` | Static checks of every JSON file: the machine-checkable rules of this file and DESIGN.md. |
 | `generate.sh` | Regenerates every JSON file and runs the checks. |
+| `tests/vulnerabilities/` | The Vulnerabilities dashboard's query tests: synthetic data, a local stack, expected panel output. |
 
 Every panel fetches flat fact tables with hidden instant Prometheus queries and joins them in one Grafana SQL
 expression, which also writes the HTML (chips, severity bars, the verdict banner). Something both dashboards need
@@ -92,8 +93,32 @@ the first that does not start with an explanation text panel.
 `go test` (`TestDashboardsQueryKnownSeries`) fails when a dashboard queries a `kubescape_*` series the exporter does
 not describe or a `kubescape:*` recording rule that is not in `chart/files/rules.yaml`.
 
-Neither runs a query. Look at a changed panel in a Grafana 13.3 with real data: links and `${...}` variables are
-only filled in by the browser. Say plainly what you could and could not check.
+Neither runs a query; the query tests below do, for the Vulnerabilities dashboard. Posture has none yet: look at a
+changed panel in a Grafana 13.3 with real data, and say plainly what you could and could not check.
+
+### Vulnerabilities: query tests
+
+```bash
+dashboards/generator/tests/vulnerabilities/run.sh --down   # about a minute; --down stops the stack afterwards
+```
+
+`run.sh` regenerates the dashboard, starts a local Prometheus (`:3988`) and Grafana 13.3 (`:3989`) in Docker, serves
+synthetic metrics for five clusters (`env/gen_metrics.py`: lab, dev, tool, prod and stage, with a second scrape of
+lab as an exporter restart), backfills lab's state a day ago (`env/backfill.sh`), loads the chart's own rules
+(`chart/files/rules.yaml`, rendered with `helm template`), runs every panel's queries through Grafana as the browser
+would, and compares them with `checks/expect.py`. Then `checks/static.sh` checks the dashboard's own structure (tabs,
+variables, queries). It needs Docker, Python 3, `helm`, `jq`, `yq` and `curl`. It is not part of CI: it needs Docker,
+two images and about a minute.
+
+- **A change to a panel starts with its expectation** in `checks/expect.py`: write the rows you expect, see them
+  fail, then change the generator. The scenario in `env/gen_metrics.py` has one case of each thing the dashboard
+  distinguishes (KEV, EPSS, exposure, init containers, a stale scan, every Changes reason); add a case there when
+  you add a distinction.
+- **A change to a series, a label or a rule the dashboard reads** changes `env/gen_metrics.py` with it: the synthetic
+  data must be what the exporter would serve.
+- `env/chrome.sh dom|shot URL` renders a page in headless Chrome (`CHROME` overrides the path) for a screenshot or
+  the final HTML, where links and `${...}` variables are filled in. `env/import.sh <file>` loads a dashboard into
+  the local Grafana.
 
 ## What each dashboard shows
 
