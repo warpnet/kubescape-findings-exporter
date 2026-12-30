@@ -177,12 +177,37 @@
       keep_firing_for: 15m
       labels:
         severity: warning
+    # Only with SLA terms set (chart value sla): without them the exporter has no deadline series and this stays
+    # silent. A finding without a known publication date has no deadline either, so unknown never counts as overdue.
+    - alert: VulnerabilityRelevantOverdue
+      annotations:
+        summary: >-
+          {{ $labels.namespace }}/{{ $labels.workload }} container {{ $labels.container }} loads {{ $value }}
+          CVE(s) past their SLA deadline.
+        description: >-
+          Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.workload }} on
+          {{ $labels.cluster }} loads packages with CVEs that should have been gone by now according to the SLA
+          terms set on the exporter. A term counts from the day the CVE was published, or from the day it was listed
+          as exploited, whether a fix exists or not. The Due column of the Vulnerabilities dashboard shows which CVEs
+          and by how much.
+        dashboard_url: GRAFANA_URL/d/kubescape-vulnerabilities/vulnerabilities?var-cluster={{ $labels.cluster }}&var-namespace={{ $labels.namespace }}&var-workload={{ $labels.workload }}
+      expr: |-
+        count by (cluster, namespace, workload, container) (
+          max by (cluster, namespace, workload, container, cve) (
+            kubescape_workload_finding_due_timestamp_seconds
+          ) < time()
+        ) > 0
+      for: 1h
+      keep_firing_for: 15m
+      labels:
+        severity: warning
     - alert: KubescapeCveFeedStale
       annotations:
         summary: The {{ $labels.feed }} feed of kubescape-findings-exporter is older than 3 days.
         description: >-
           kubescape-findings-exporter could not download the {{ $labels.feed }} feed for 3 days. The EPSS and KEV
-          columns and alerts use old data. Check the exporter log and outbound access to the feed URL.
+          columns and alerts use old data; without the cve feed new CVEs get no publication date and no SLA
+          deadline. Check the exporter log and outbound access to the feed URL.
       expr: time() - kubescape_cve_exporter_feed_last_success_timestamp_seconds > 3 * 86400
       labels:
         severity: warning

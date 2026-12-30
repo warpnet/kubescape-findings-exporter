@@ -23,7 +23,7 @@ DEFAULTS = {"namespace": ".*", "workload": ".*", "image": ".*", "cve": ".*", "se
 
 def refresh_metrics():
     """Timestamps in the scenario are relative to now; rewrite them and wait for one scrape."""
-    for c in ("lab", "dev", "tool", "prod", "stage"):
+    for c in ("lab", "dev", "tool", "prod", "stage", "sla"):
         with open(os.path.join(ENV, "www", c, "metrics"), "w") as f:
             subprocess.run([sys.executable, "-I", os.path.join(ENV, "gen_metrics.py"), c], stdout=f, check=True)
     with open(os.path.join(ENV, "www", "lab", "exporter"), "w") as f:
@@ -104,7 +104,7 @@ def main():
     refresh_metrics()
     by_title = {e["spec"]["title"]: e for e in d["spec"]["elements"].values()}
     bad = 0
-    for cluster in ("lab", "dev", "tool", "prod", "stage"):
+    for cluster in ("lab", "dev", "tool", "prod", "stage", "sla"):
         for name, el in d["spec"]["elements"].items():
             _, errs = run_element(el, {"cluster": cluster, **DEFAULTS})
             for e in errs:

@@ -108,6 +108,7 @@ prometheusRule:
 | `VulnerabilityRelevantKEV` | warning | a container loads a CVE on CISA's KEV catalog or ENISA's exploited list |
 | `VulnerabilityRelevantHighEPSS` | warning | a container loads a CVE with an EPSS of 10% or more |
 | `VulnerabilityRelevantCriticalUnfixed` | info | a container loads a critical CVE without a fix |
+| `VulnerabilityRelevantOverdue` | warning | a container loads a CVE past its SLA deadline (only with [SLA terms](#sla) set) |
 | `PostureRegression` | warning | resources newly fail a critical or high control since yesterday |
 | `KubescapeCveExporterFailing`, `KubescapeCveFeedStale`, `KubescapeCveFeedDataOld`, `KubescapeDailyScanMissing`, `KubescapePostureScanStale` | warning | the exporter, a feed or a Kubescape scan is stale |
 
@@ -125,6 +126,34 @@ inhibit_rules:
     equal: [cluster, namespace, workload, container]
 ```
 
+## SLA
+
+A remediation SLA says how long a CVE may stay open. Every organisation has its own, so the terms are off by
+default. Set them in the chart (`0` switches a term off; the unit is hours):
+
+```yaml
+sla:
+  exploited: 48h   # listed as exploited by CISA or ENISA: gone within 48 hours of the listing
+  critical: 168h   # critical: within 7 days of publication
+  high: 336h       # high: within 14 days of publication
+  other: 720h      # everything else: within 30 days of publication
+persistence:
+  enabled: true    # keeps the dates across restarts, see below
+```
+
+With a term set, every finding gets a deadline in `kubescape_workload_finding_due_timestamp_seconds`, the dashboard
+shows it in the Due column and `VulnerabilityRelevantOverdue` fires when it has passed.
+
+- The severity terms count from the day the CVE was published, the exploited term from the day CISA or ENISA listed
+  it (the earliest of the two). They run whether a fix exists or not; the `fixable` label of the finding tells the
+  two apart.
+- A finding has one deadline: the earliest term that applies, named in the `sla` label. A critical CVE that is
+  listed as exploited after its 7 days is overdue; it does not get 48 new hours.
+- A finding whose CVE has no known publication date and is not listed has no deadline: unknown is not overdue.
+- The exporter asks cve.org for the publication date once per CVE, which takes minutes for a cluster's first few
+  thousand CVEs. Without `persistence` it asks again after every restart and the alert resolves until the dates are
+  back and its `for: 1h` has passed again. Enable it if you page on the alert.
+
 ## Metrics
 
 The `kubescape_cve_exporter_*` metric names keep the old prefix on purpose, so existing dashboards and alerts keep working.
@@ -140,7 +169,10 @@ All series have the value 1 (count them), except the timestamps and `kubescape_p
 | `kubescape_cve_exporter_last_success_timestamp_seconds` | exporter | none |
 | `kubescape_cve_epss_score`, `kubescape_cve_epss_percentile` | vulnerability ID on the cluster with an EPSS score (value 0–1) | `cve` |
 | `kubescape_cve_kev` | vulnerability ID on the cluster known to be exploited: on CISA's KEV catalog or ENISA's EUVD exploited list | `cve`, `ransomware` (`known`, `unknown`), `source` (`cisa`, `enisa`, `cisa,enisa`), `euvd` (the EUVD id, empty when unknown) |
-| `kubescape_cve_exporter_feed_last_success_timestamp_seconds` | feed | `feed` (`epss`, `kev`, `euvd`, `frameworks`, `sections`) |
+| `kubescape_cve_published_timestamp_seconds` | vulnerability ID on the cluster with a known publication date (value: when the CVE was published) | `cve` |
+| `kubescape_cve_fix_seen_timestamp_seconds` | vulnerability ID on the cluster for which the exporter saw a fix (value: when it first did); only with `--cache-dir` | `cve` |
+| `kubescape_workload_finding_due_timestamp_seconds` | finding with an SLA deadline (value: the deadline); only with SLA terms set | `namespace`, `workload`, `kind`, `container`, `digest`, `cve`, `sla` (`exploited`, `critical`, `high`, `other`: the term that set the deadline) |
+| `kubescape_cve_exporter_feed_last_success_timestamp_seconds` | feed | `feed` (`epss`, `kev`, `euvd`, `cve`, `frameworks`, `sections`) |
 | `kubescape_workload_exposure_info` | exposed workload and entry point | `namespace`, `workload`, `kind`, `via`, `gateway`, `hostname`, `access` |
 | `kubescape_cve_exporter_feed_data_timestamp_seconds` | feed: when the publisher released the data (EPSS `score_date`, KEV `dateReleased`) | `feed` |
 | `kubescape_posture_control_resources` | namespace, control, status (value: number of resources) | `namespace`, `control`, `status` |
@@ -207,7 +239,17 @@ All series have the value 1 (count them), except the timestamps and `kubescape_p
   EUVD list has it as ENISA's own, `cisa,enisa` for both. With one feed switched off or not downloaded yet it says
   what is known. `ransomware` is CISA's field: a CVE only ENISA lists is `unknown`.
 - EPSS and KEV are keyed by CVE ID. A GHSA or GO ID gets the scores of its CVE alias (Grype's related
-  vulnerabilities); the feed series keep the ID of the other series, so they join on `cve`.
+  vulnerabilities); the feed series keep the ID of the other series, so they join on `cve`. The same goes for the
+  publication and fix-seen dates; an ID without a CVE alias has no publication date.
+- `kubescape_cve_published_timestamp_seconds` is `datePublished` of the CVE Record at cve.org. The scan results do
+  not hold it, so the exporter looks it up per CVE; the series fill in as the lookups finish, and a CVE without the
+  series is not known yet (or its ID is reserved or rejected). Records that MITRE itself published between
+  2024-05-08 and 2024-06-07 can carry a wrong date, a known issue of the CVE List.
+- `kubescape_cve_fix_seen_timestamp_seconds` is when this exporter first saw a match of the CVE with
+  `fix_state="fixed"`: since when you could know, not the day the fix was released, which no public source has. It
+  is one clock per CVE, not per image, and never resets. It needs `--cache-dir` on a persistent volume (the chart's
+  `persistence.enabled`): without one every restart would set every clock to now. At the first start with a volume
+  every CVE that already has a fix starts at that moment.
 
 ## How it works
 
@@ -223,8 +265,8 @@ series, the others (one per image) the image series. Kubescape keeps the manifes
 until it collects it, and after a rollout that kept the image its packages would count for the running container; the
 exporter skips the manifest of a ReplicaSet without pods (`kubescape.io/instance-template-hash`). StatefulSet and
 DaemonSet revisions have no such label and are not filtered. The pod list of the same refresh gives the image digest
-every container runs now; the findings are built from that, the manifests and the KEV and EPSS feeds, and rebuilt as a
-whole when the snapshot or one of those feeds changes.
+every container runs now; the findings are built from that, the manifests, the KEV and EPSS feeds and the publication
+dates, and rebuilt as a whole when the snapshot, one of those feeds or a date changes.
 
 | Flag | Default |
 |------|---------|
@@ -239,8 +281,11 @@ whole when the snapshot or one of those feeds changes.
 | `--epss-url` | `https://epss.empiricalsecurity.com/epss_scores-current.csv.gz` (empty: off) |
 | `--kev-url` | `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json` (empty: off) |
 | `--euvd-url` | `https://euvdservices.enisa.europa.eu/api/kev/dump` (empty: off) |
+| `--cve-url` | `https://cveawg.mitre.org/api/cve/` (prefix of one CVE Record; empty: no publication dates) |
 | `--frameworks-url` | `https://github.com/kubescape/regolibrary/releases/download/v2.0.39/FWName_CID_CName` (empty: all `unmapped`) |
 | `--sections-url` | `https://github.com/kubescape/regolibrary/releases/download/v2.0.39/frameworks` (empty: no section series) |
+| `--sla-exploited`, `--sla-critical`, `--sla-high`, `--sla-other` | `0` (off); see [SLA](#sla) |
+| `--cache-dir` | empty (no cache, no fix-seen dates); a directory on a persistent volume |
 
 The EPSS, KEV, EUVD, frameworks and sections feeds are downloaded from the internet at start and every
 `--feed-interval`; a failed download keeps the previous data. An EPSS or KEV file without its publication date
@@ -249,6 +294,12 @@ sections JSON have no publication date, so no data timestamp. The version of the
 pinned in the URL (flag default and `chart/values.yaml`) and bumped by a Renovate regex manager from regolibrary's
 GitHub releases. The full EPSS file (about 400,000 CVEs) takes about 35 MB in memory; only the vulnerabilities on
 the cluster are exported.
+
+The publication dates are not a download but one request per CVE (`--cve-url` followed by the ID), for the CVEs on
+the cluster that have no date yet: one every 500 ms, each CVE once. An ID without a record is asked again after a
+feed interval, and five failures in a row end a round until the next minute. The `cve` feed timestamp moves while
+cve.org answers. With `--cache-dir` the dates are kept in `cve-dates.json`, written after every change. CVE data is
+used under the [CVE Terms of Use](https://www.cve.org/Legal/TermsOfUse).
 
 The exposure objects and the posture summaries are listed in the same refresh; the snapshot and its timestamp only
 change when the manifests, every exposure list and the summary list succeed. Gateway API versions are discovered per resource (the preferred version first), so a

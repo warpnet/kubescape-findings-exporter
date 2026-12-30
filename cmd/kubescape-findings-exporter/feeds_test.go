@@ -16,6 +16,15 @@ import (
 	"time"
 )
 
+func day(t *testing.T, s string) time.Time {
+	t.Helper()
+	d, err := time.Parse(time.DateOnly, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return d
+}
+
 func gz(t *testing.T, s string) []byte {
 	t.Helper()
 	var b bytes.Buffer
@@ -66,8 +75,8 @@ func TestParseEPSSRejectsBadInput(t *testing.T) {
 }
 
 const kevJSON = `{"catalogVersion":"2026.11.07","dateReleased":"2026-11-07T19:44:45.1797Z","vulnerabilities":[
- {"cveID":"CVE-2024-1","knownRansomwareCampaignUse":"Known"},
- {"cveID":"CVE-2024-3","knownRansomwareCampaignUse":"Unknown"}]}`
+ {"cveID":"CVE-2024-1","knownRansomwareCampaignUse":"Known","dateAdded":"2026-12-20"},
+ {"cveID":"CVE-2024-3","knownRansomwareCampaignUse":"Unknown","dateAdded":"soon"}]}`
 
 func TestParseKEV(t *testing.T) {
 	f, err := parseKEV(strings.NewReader(kevJSON))
@@ -75,7 +84,9 @@ func TestParseKEV(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := f.Entries
-	if len(m) != 2 || m["CVE-2024-1"] != "known" || m["CVE-2024-3"] != "unknown" {
+	// A date that does not parse leaves the entry on the list, without a day.
+	if len(m) != 2 || m["CVE-2024-1"] != (KEVEntry{"known", day(t, "2026-12-20")}) ||
+		m["CVE-2024-3"] != (KEVEntry{Ransomware: "unknown"}) {
 		t.Fatalf("got %+v", m)
 	}
 	if want := time.Date(2026, 11, 7, 19, 44, 45, 179700000, time.UTC); !f.Released.Equal(want) {
@@ -184,11 +195,12 @@ func TestParseEUVD(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]EUVDEntry{ // the entry without a cveId is skipped
-		"CVE-2021-22555":  {"EUVD-2021-9696", true, false},
-		"CVE-2023-3519":   {"EUVD-2023-44176", true, true},
-		"CVE-2025-25231":  {"EUVD-2025-24160", false, true},
-		"CVE-2026-149358": {"", true, false},
-		"CVE-2026-0001":   {"EUVD-2026-1", false, true}, // a source that does not exist yet: on ENISA's list
+		"CVE-2021-22555":  {"EUVD-2021-9696", true, false, day(t, "2025-10-06")},
+		"CVE-2023-3519":   {"EUVD-2023-44176", true, true, day(t, "2023-07-19")},
+		"CVE-2025-25231":  {"EUVD-2025-24160", false, true, day(t, "2025-09-09")},
+		"CVE-2026-149358": {"", true, false, day(t, "2026-12-29")},
+		// A source that does not exist yet: on ENISA's list.
+		"CVE-2026-0001": {"EUVD-2026-1", false, true, day(t, "2026-12-01")},
 	}
 	if !maps.Equal(got.Entries, want) {
 		t.Fatalf("got %+v, want %+v", got.Entries, want)
@@ -205,31 +217,44 @@ func TestParseEUVDRejectsBrokenDocuments(t *testing.T) {
 }
 
 func TestMergeExploited(t *testing.T) {
-	kev := map[string]string{"CVE-1": "known", "CVE-2": "unknown", "CVE-3": "known", "CVE-6": "unknown"}
+	kev := map[string]KEVEntry{
+		"CVE-1": {Ransomware: "known"}, "CVE-2": {Ransomware: "unknown"}, "CVE-3": {Ransomware: "known"},
+		"CVE-6": {Ransomware: "unknown"},
+		"CVE-7": {"known", day(t, "2026-12-18")},
+		"CVE-9": {Ransomware: "unknown"},
+	}
 	euvd := map[string]EUVDEntry{
-		"CVE-2": {"EUVD-2", true, false},
-		"CVE-3": {"EUVD-3", true, true},
-		"CVE-4": {"EUVD-4", false, true},
-		"CVE-5": {"", true, false},       // EUVD says CISA, the CISA feed does not have it
-		"CVE-6": {"EUVD-6", false, true}, // in the CISA feed, EUVD does not say so
+		"CVE-2": {ID: "EUVD-2", CISA: true},
+		"CVE-3": {ID: "EUVD-3", CISA: true, ENISA: true},
+		"CVE-4": {ID: "EUVD-4", ENISA: true},
+		"CVE-5": {CISA: true},                // EUVD says CISA, the CISA feed does not have it
+		"CVE-6": {ID: "EUVD-6", ENISA: true}, // in the CISA feed, EUVD does not say so
+		"CVE-7": {"EUVD-7", true, false, day(t, "2026-12-02")},
+		"CVE-8": {"EUVD-8", false, true, day(t, "2026-11-01")},
+		"CVE-9": {"", true, false, day(t, "2026-10-01")},
 	}
 	want := map[string]Exploited{
-		"CVE-1": {"cisa", "", "known"},
-		"CVE-2": {"cisa", "EUVD-2", "unknown"},
-		"CVE-3": {"cisa,enisa", "EUVD-3", "known"},
-		"CVE-4": {"enisa", "EUVD-4", "unknown"},
-		"CVE-5": {"cisa", "", "unknown"},
-		"CVE-6": {"cisa,enisa", "EUVD-6", "unknown"},
+		"CVE-1": {Source: "cisa", Ransomware: "known"},
+		"CVE-2": {Source: "cisa", EUVD: "EUVD-2", Ransomware: "unknown"},
+		"CVE-3": {Source: "cisa,enisa", EUVD: "EUVD-3", Ransomware: "known"},
+		"CVE-4": {Source: "enisa", EUVD: "EUVD-4", Ransomware: "unknown"},
+		"CVE-5": {Source: "cisa", Ransomware: "unknown"},
+		"CVE-6": {Source: "cisa,enisa", EUVD: "EUVD-6", Ransomware: "unknown"},
+		// The two lists name different days: the earliest.
+		"CVE-7": {"cisa", "EUVD-7", "known", day(t, "2026-12-02")},
+		"CVE-8": {"enisa", "EUVD-8", "unknown", day(t, "2026-11-01")},
+		// One day missing: the other one, not the zero time.
+		"CVE-9": {"cisa", "", "unknown", day(t, "2026-10-01")},
 	}
 	if got := mergeExploited(kev, euvd); !maps.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 	// One feed off or not downloaded yet: what is known.
-	if got := mergeExploited(kev, nil); got["CVE-3"] != (Exploited{"cisa", "", "known"}) || len(got) != 4 {
+	if got := mergeExploited(kev, nil); got["CVE-3"] != (Exploited{Source: "cisa", Ransomware: "known"}) || len(got) != 6 {
 		t.Fatalf("without EUVD: %+v", got)
 	}
-	if got := mergeExploited(nil, euvd); got["CVE-3"] != (Exploited{"cisa,enisa", "EUVD-3", "unknown"}) ||
-		len(got) != 5 {
+	if got := mergeExploited(nil, euvd); got["CVE-3"] != (Exploited{Source: "cisa,enisa", EUVD: "EUVD-3", Ransomware: "unknown"}) ||
+		len(got) != 8 {
 		t.Fatalf("without CISA: %+v", got)
 	}
 	if got := mergeExploited(nil, nil); len(got) != 0 {

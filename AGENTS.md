@@ -55,7 +55,8 @@ request title and commits.
 - The `kubescape_cve_exporter_*` names keep their old prefix on purpose: renaming them breaks existing dashboards and
   alerts.
 - A scrape serves the last complete snapshot; a failed refresh keeps the previous one. Keep it that way: never serve a
-  half-built series set.
+  half-built series set. The dates per CVE (published, fix seen) are the one exception: they fill in as the exporter
+  looks them up, and a consumer reads a missing date as "not known yet", never as zero.
 
 ## Chart
 

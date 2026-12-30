@@ -21,6 +21,10 @@ spec:
       serviceAccountName: {{ .Release.Name }}
       securityContext:
         runAsNonRoot: true
+        {{- if .Values.persistence.enabled }}
+        # The image's user (65532) owns nothing on a fresh volume: the group makes it writable.
+        fsGroup: 65532
+        {{- end }}
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -38,8 +42,16 @@ spec:
             - --epss-url={{ .Values.feeds.epssURL }}
             - --kev-url={{ .Values.feeds.kevURL }}
             - --euvd-url={{ .Values.feeds.euvdURL }}
+            - --cve-url={{ .Values.feeds.cveURL }}
             - --frameworks-url={{ .Values.feeds.frameworksURL }}
             - --sections-url={{ .Values.feeds.sectionsURL }}
+            - --sla-exploited={{ .Values.sla.exploited }}
+            - --sla-critical={{ .Values.sla.critical }}
+            - --sla-high={{ .Values.sla.high }}
+            - --sla-other={{ .Values.sla.other }}
+            {{- if .Values.persistence.enabled }}
+            - --cache-dir=/cache
+            {{- end }}
           env:
             # The garbage collector works harder near the memory limit instead of the pod being OOM-killed while a
             # page of large manifests is decoded.
@@ -65,3 +77,14 @@ spec:
             allowPrivilegeEscalation: false
             capabilities:
               drop: [ALL]
+          {{- if .Values.persistence.enabled }}
+          volumeMounts:
+            - name: cache
+              mountPath: /cache
+          {{- end }}
+      {{- if .Values.persistence.enabled }}
+      volumes:
+        - name: cache
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}
+      {{- end }}

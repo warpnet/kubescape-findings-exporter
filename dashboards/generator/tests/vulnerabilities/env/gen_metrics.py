@@ -1,4 +1,4 @@
-"""Prints the synthetic scenario of one cluster (lab, dev, tool, prod or stage) in Prometheus text format; a second argument
+"""Prints the synthetic scenario of one cluster (lab, dev, tool, prod, stage or sla) in Prometheus text format; a second argument
 "exporter" prints only kubescape-findings-exporter's series (lab's second scrape: an exporter restart), "baseline"
 prints the cluster's state a day ago as OpenMetrics with a sample every minute from now-26h to now-22h, for
 env/backfill.sh (lab: one case of every Changes reason; prod: the exporter only, a partial baseline). Each workload,
@@ -157,13 +157,39 @@ for ns, wl, kind, _, ctr, _, k in WORKLOADS:
                                          "digest": D[k], "cve": cve, "severity": f["severity"],
                                          **{x: str(f[x]).lower() for x in ("fixable", "kev", "exposed", "epss_high")},
                                          "priority": tiers.index(True) + 1})
+# The dates per CVE and the SLA deadline, for an exporter with its cache volume: a publication date for every CVE
+# (10 days ago) and a fix seen 5 days ago for every CVE with a fix. CVE-2026-3003 has no publication date yet (the
+# exporter is still looking it up). tool, prod and stage: an exporter that knows no dates (the columns stay empty).
+# lab and dev: only a term for high CVEs, of ten and a half days. CVE-2026-1001 was published 40 days ago and is
+# critical: no term, no deadline. alloy's high CVE-2026-3002 was published 11 days ago, so its deadline passed 12
+# hours ago, since yesterday: Changes says so next to its EPSS. The other high CVEs have 12 hours left. (keycloak
+# and litellm's other high CVEs are new since yesterday, so they cannot show a deadline as the only change.)
+# sla: tool's data with the terms 48h / 7d / 14d / 30d; keycloak's high CVE-2026-2102, published 40 days ago, is 26
+# days past its 14 days.
+if cluster in ("lab", "dev", "sla") and not baseline:
+    TERM = {"critical": 7, "high": 14, "medium": 30} if cluster == "sla" else {"high": 10.5}
+    AGE = {"CVE-2026-1001": 40, "CVE-2026-3002": 11, **({"CVE-2026-2102": 40} if cluster == "sla" else {})}
+    published = {}
+    for cve, _, _, _, _, fix, _, _, _ in CVES:
+        if cve == "CVE-2026-3003":
+            continue
+        published[cve] = now - AGE.get(cve, 10) * 86400
+        m("kubescape_cve_published_timestamp_seconds", {"cve": cve}, published[cve])
+        if fix:
+            m("kubescape_cve_fix_seen_timestamp_seconds", {"cve": cve}, now - 5 * 86400)
+    for ns, wl, kind, _, ctr, _, k in WORKLOADS:
+        for cve, ck, sev, _, _, _, rel, _, _ in CVES:
+            if rel and ck == k and cve in published and sev in TERM:
+                m("kubescape_workload_finding_due_timestamp_seconds",
+                  {"namespace": ns, "workload": wl, "kind": kind, "container": ctr, "digest": D[k], "cve": cve,
+                   "sla": sev if sev in ("critical", "high") else "other"}, int(published[cve] + TERM[sev] * 86400))
 for e in EXPOSURE:
     m("kubescape_workload_exposure_info", dict(zip(("namespace", "workload", "kind", "via", "gateway", "hostname",
                                                     "access"), e)))
 m("kubescape_cve_exporter_last_success_timestamp_seconds", {}, now - (7200 if cluster == "prod" else 60))
 # dev: the EPSS feed failed for 4 days ("exploit data is old"), on stage the EUVD feed (the same); tool: only a posture
 # feed did (no such text).
-for feed in ("epss", "kev", "euvd", "frameworks"):
+for feed in ("epss", "kev", "euvd", "cve", "frameworks"):
     stale = (cluster, feed) in (("dev", "epss"), ("stage", "euvd"), ("tool", "frameworks"))
     m("kubescape_cve_exporter_feed_last_success_timestamp_seconds", {"feed": feed}, now - (4 * 86400 if stale else 3600))
 m("kubescape_cve_exporter_feed_data_timestamp_seconds", {"feed": "epss"}, now - 86400)

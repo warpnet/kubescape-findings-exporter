@@ -103,8 +103,8 @@ dashboards/generator/tests/vulnerabilities/run.sh --down   # about a minute; --d
 ```
 
 `run.sh` regenerates the dashboard, starts a local Prometheus (`:3988`) and Grafana 13.3 (`:3989`) in Docker, serves
-synthetic metrics for five clusters (`env/gen_metrics.py`: lab, dev, tool, prod and stage, with a second scrape of
-lab as an exporter restart), backfills lab's state a day ago (`env/backfill.sh`), loads the chart's own rules
+synthetic metrics for six clusters (`env/gen_metrics.py`: lab, dev, tool, prod, stage and sla, with a second scrape
+of lab as an exporter restart), backfills lab's state a day ago (`env/backfill.sh`), loads the chart's own rules
 (`chart/files/rules.yaml`, rendered with `helm template`), runs every panel's queries through Grafana as the browser
 would, and compares them with `checks/expect.py`. Then `checks/static.sh` checks the dashboard's own structure (tabs,
 variables, queries). It needs Docker, Python 3, `helm`, `jq`, `yq` and `curl`. It is not part of CI: it needs Docker,
@@ -208,7 +208,14 @@ EUVD feed is stale.
   more, have a fix and are in an exposed workload (any severity, exploitable or not). Below, one row per CVE, KEV first,
   then EPSS, then severity (a Severity label before the ID), with KEV, EPSS, the fix per package (installed version →
   smallest fixed version above it, or "no fix"; two packages, then +N more), the number of workloads that load it, the
-  most open exposure and a link to the advisory (NVD, GitHub, Go, osv.dev for the rest). The CVE lists on Workloads and
+  most open exposure and a link to the advisory (NVD, GitHub, Go, osv.dev for the rest). Age is the days since the CVE
+  was published (`kubescape_cve_published_timestamp_seconds`), Fix seen the days since the exporter first saw a fix
+  (`kubescape_cve_fix_seen_timestamp_seconds`, only with its cache volume) and Due the time left until, or over, the
+  earliest SLA deadline of the selected workloads (`kubescape_workload_finding_due_timestamp_seconds`, only with SLA
+  terms set on the exporter); each is empty when the exporter does not serve it. The verdict and "To do today" on
+  the Overview tab count `VulnerabilityRelevantOverdue` like the other vulnerability alerts, the latter with an
+  "overdue" chip that says by how much. On the Changes tab a CVE whose deadline passed since the comparison moment
+  has the reason "past SLA deadline", also when nothing else about it changed. The CVE lists on Workloads and
   Images show the fix the same way. At the bottom, where the selected CVE is loaded (one row per CVE and container when
   every CVE is selected), in the same columns as the Workloads table; the image links to the Images tab.
 - **Images**: one row per running image with loaded and all CVEs as severity bars; below, for the selected image, the

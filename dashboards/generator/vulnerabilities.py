@@ -121,6 +121,14 @@ FACTS = {
     "PI": (("image", "tag", "digest"), f'kubescape_image_info{{{C}, image=~"$image"}}'),
     "PE": (("cve",), f"kubescape_cve_epss_score{{{C}}}"),
     "PK": (("cve", "ransomware"), f"kubescape_cve_kev{{{C}}}"),
+    # When the CVE was published and when the exporter first saw a fix for it: the series fill in as the exporter
+    # looks the dates up, the second one only exists with its cache volume.
+    "PP": (("cve",), f"kubescape_cve_published_timestamp_seconds{{{C}}}"),
+    "PFS": (("cve",), f"kubescape_cve_fix_seen_timestamp_seconds{{{C}}}"),
+    # The SLA deadline of a finding (the value); only with SLA terms set on the exporter. No image filter: the
+    # deadline belongs to the workload's finding, as the alert on it.
+    "PD": (("namespace", "workload", "container", "cve"),
+           f'kubescape_workload_finding_due_timestamp_seconds{{{C}, {NS}, {WL}, cve=~"$cve"}}'),
     "PX": (("namespace", "workload", "via", "gateway", "hostname", "access"),
           f"kubescape_workload_exposure_info{{{C}, {NS}, {WL}}}"),
     # Vulnerability alerts as Alertmanager sees them (for and keep_firing_for included): firing (view al) and pending
@@ -193,6 +201,11 @@ VIEWS = {
     # ransom: CISA knows the CVE is used in ransomware campaigns.
     "k": "SELECT cve, MAX(CASE WHEN LOWER(COALESCE(ransomware, '')) = 'known' THEN 1 ELSE 0 END) AS ransom FROM PK "
          "WHERE __value__ >= 0 GROUP BY cve",
+    "pub": "SELECT cve, __value__ AS published FROM PP WHERE __value__ >= 0",
+    "fxs": "SELECT cve, __value__ AS seen FROM PFS WHERE __value__ >= 0",
+    # One deadline per container and CVE: during a rollout two digests have the finding, the earliest counts.
+    "due": "SELECT namespace, workload, container, cve, MIN(__value__) AS due_at FROM PD WHERE __value__ >= 0 "
+           "GROUP BY namespace, workload, container, cve",
     "x": "SELECT namespace, workload, via, gateway, COALESCE(hostname, '') AS hostname, access FROM PX "
          "WHERE __value__ >= 0",
     "al": "SELECT alertname, severity, namespace, workload, container FROM PAL WHERE __value__ >= 0 "
@@ -219,7 +232,8 @@ VIEWS = {
           "WHERE __value__ >= 0",
 }
 VIEW_FACT = {"v": "PV", "va": "PVA", "vf": "PVF", "rv": "PRV", "f": "PF", "w": "PW", "i": "PI", "e": "PE", "k": "PK", "x": "PX",
-             "al": "PAL", "alp": "PAL", "h": "PH", "n": "PN", "ini": "PIC", "u": "PU"}
+             "al": "PAL", "alp": "PAL", "h": "PH", "n": "PN", "ini": "PIC", "u": "PU", "pub": "PP", "fxs": "PFS",
+             "due": "PD"}
 VIEW_DEPS = {}
 
 
@@ -525,7 +539,7 @@ def banner(bg_sql, head_sql, sub_sql, right_sql=None):
 _CATS = [("KEVExposed", "' exposed with a KEV CVE'"), ("CriticalExposed", "' exposed with a loaded critical'"),
          ("KEV", "CASE WHEN k = 1 THEN ' loads a KEV CVE (not exposed)' ELSE ' load a KEV CVE (not exposed)' END"),
          ("CriticalFixable", "' with a fixable critical'"), ("HighEPSS", "' with a high EPSS'"),
-         ("CriticalUnfixed", "' with a critical without a fix'")]
+         ("CriticalUnfixed", "' with a critical without a fix'"), ("Overdue", "' past the SLA deadline'")]
 _CAT_TEXT = "CONCAT(k, CASE a " + " ".join(f"WHEN '{a}' THEN {t}" for a, t in _CATS) + " END)"
 
 
@@ -587,8 +601,9 @@ SELECT {banner(
 FROM v"""
     return table("Verdict", "The same rules as the vulnerability alerts. Red when a critical alert fires: a loaded KEV "
                  "CVE or a loaded critical in a workload that can be reached from outside the cluster. Amber for a "
-                 "warning: a loaded KEV CVE that is not exposed, a loaded critical with a fix, or a loaded CVE with an "
-                 "EPSS of 10% or more. Grey \"Pending\" when no alert fires yet but at least one is pending: its "
+                 "warning: a loaded KEV CVE that is not exposed, a loaded critical with a fix, a loaded CVE with an "
+                 "EPSS of 10% or more, or a loaded CVE past its SLA deadline (only with SLA terms set on the "
+                 "exporter). Grey \"Pending\" when no alert fires yet but at least one is pending: its "
                  "condition holds, and it fires after an hour (for: 1h) if that stays so, e.g. the first hour after a "
                  "new finding or a fresh install. Green only when nothing fires or is pending. Grey \"Data not "
                  "current\" when the exporter or the daily scan fails. Follows Namespace and Workload only: the alerts know no image, CVE or severity "
@@ -825,10 +840,20 @@ SELECT * FROM o ORDER BY a DESC, g, sv DESC, xw, Workload, CVE LIMIT 8"""
     return p
 
 
+# SQL: how many seconds the deadline of table {} has passed.
+LATE = "UNIX_TIMESTAMP() - {}.due_at"
+
+
+def span(seconds_sql):
+    """SQL: a number of seconds as whole days ("26d"), or whole hours below a day ("5h")."""
+    return (f"CASE WHEN {seconds_sql} >= 86400 THEN CONCAT(CAST(FLOOR(({seconds_sql}) / 86400) AS SIGNED), 'd') "
+            f"ELSE CONCAT(CAST(FLOOR(({seconds_sql}) / 3600) AS SIGNED), 'h') END")
+
+
 def todo():
     # Unfiltered facts: the rows come from the alerts, which know no image, CVE or severity filter; with filtered
     # facts the chips and the CVE column went half empty ("see the alert") while the rows stayed.
-    w, refs = with_views("al", "f", "e", "k", "x", unfiltered=True)
+    w, refs = with_views("al", "f", "e", "k", "x", "due", unfiltered=True)
     s = f"""{w}, td AS (
   SELECT namespace, workload, container,
     MAX(CASE severity WHEN 'critical' THEN 3 WHEN 'warning' THEN 2 ELSE 1 END) AS sevr,
@@ -836,15 +861,20 @@ def todo():
       AS a_kev,
     MAX(CASE WHEN alertname = 'VulnerabilityRelevantHighEPSS' THEN 1 ELSE 0 END) AS a_epss,
     MAX(CASE WHEN alertname = 'VulnerabilityRelevantCriticalFixable' THEN 1 ELSE 0 END) AS a_fix,
-    MAX(CASE WHEN alertname = 'VulnerabilityRelevantCriticalUnfixed' THEN 1 ELSE 0 END) AS a_unfix
+    MAX(CASE WHEN alertname = 'VulnerabilityRelevantCriticalUnfixed' THEN 1 ELSE 0 END) AS a_unfix,
+    MAX(CASE WHEN alertname = 'VulnerabilityRelevantOverdue' THEN 1 ELSE 0 END) AS a_due
   FROM al GROUP BY namespace, workload, container),
 rc AS (
   SELECT f.namespace, f.workload, f.container, f.cve, f.prio, COALESCE(k.ransom, 0) AS ransom,
-    COALESCE(e.epss, -1) AS epss
-  FROM f LEFT JOIN k ON k.cve = f.cve LEFT JOIN e ON e.cve = f.cve),
+    COALESCE(e.epss, -1) AS epss, CASE WHEN due.due_at < UNIX_TIMESTAMP() THEN 1 ELSE 0 END AS late
+  FROM f LEFT JOIN k ON k.cve = f.cve LEFT JOIN e ON e.cve = f.cve LEFT JOIN due ON due.namespace = f.namespace
+    AND due.workload = f.workload AND due.container = f.container AND due.cve = f.cve),
 trig AS (
-  SELECT rc.*, ROW_NUMBER() OVER (PARTITION BY namespace, workload, container ORDER BY prio, epss DESC, cve) AS rn
-  FROM rc WHERE prio < 7),
+  SELECT rc.*, ROW_NUMBER() OVER (PARTITION BY namespace, workload, container ORDER BY prio, late DESC, epss DESC,
+    cve) AS rn
+  FROM rc WHERE prio < 7 OR late = 1),
+od AS (SELECT namespace, workload, container, MIN(due_at) AS due_at FROM due WHERE due_at < UNIX_TIMESTAMP()
+  GROUP BY namespace, workload, container),
 tc AS (SELECT namespace, workload, container, COUNT(*) AS n, MAX(CASE WHEN rn = 1 THEN cve END) AS first_cve
   FROM trig GROUP BY namespace, workload, container),
 me AS (SELECT namespace, workload, container, MAX(epss) AS epss, COUNT(*) AS n, MAX(ransom) AS ransom,
@@ -861,7 +891,9 @@ SELECT td.sevr AS sevrank,
     CASE acc.a WHEN 3 THEN {chip('public', EXPOSURE_C)} WHEN 2 THEN {chip('restricted', EXPOSURE_C)}
       WHEN 1 THEN {chip('unknown', EXPOSURE_C)} ELSE '' END,
     CASE WHEN a_fix = 1 THEN {chip('fixable critical', FIX_C)} ELSE '' END,
-    CASE WHEN a_unfix = 1 THEN {chip('critical without fix', NEUTRAL)} ELSE '' END) AS Why,
+    CASE WHEN a_unfix = 1 THEN {chip('critical without fix', NEUTRAL)} ELSE '' END,
+    CASE WHEN a_due = 1 AND od.due_at IS NOT NULL THEN {chip_sql(f"CONCAT('overdue ', {span(LATE.format('od'))})", RED)}
+      WHEN a_due = 1 THEN {chip('overdue', RED)} ELSE '' END) AS Why,
   CASE WHEN tc.first_cve IS NULL THEN '' ELSE CONCAT({a(tab_link("CVEs", cve="tc.first_cve"), "tc.first_cve")},
     CASE WHEN me.n > 1 THEN CONCAT(' · ', {a(tab_link("CVEs", namespace="td.namespace", workload="td.workload",
                                                     cve="'$__all'"), "CONCAT('+', me.n - 1, ' more')")})
@@ -870,6 +902,7 @@ FROM td
 LEFT JOIN tc ON tc.namespace = td.namespace AND tc.workload = td.workload AND tc.container = td.container
 LEFT JOIN me ON me.namespace = td.namespace AND me.workload = td.workload AND me.container = td.container
 LEFT JOIN acc ON acc.namespace = td.namespace AND acc.workload = td.workload
+LEFT JOIN od ON od.namespace = td.namespace AND od.workload = td.workload AND od.container = td.container
 ORDER BY COALESCE(me.prio, 8), td.sevr DESC, td.a_kev DESC, COALESCE(acc.a, 0) DESC, COALESCE(me.epss, -1) DESC,
   td.a_fix DESC, td.namespace, td.workload, td.container"""
     # The exporter's priority of the container's most urgent loaded CVE first, so the order is the alerts' own (a
@@ -884,6 +917,8 @@ ORDER BY COALESCE(me.prio, 8), td.sevr DESC, td.a_kev DESC, COALESCE(acc.a, 0) D
                  "30 days among its loaded CVEs. public / restricted / unknown: how it can be "
                  "reached from outside; no chip: not exposed. fixable critical: a loaded critical has a fixed package "
                  "version (the image itself may not have a release with it yet); critical without fix: one has none. "
+                 "overdue: a loaded CVE is past its SLA deadline, by the longest it is over (the terms are set on "
+                 "the exporter, see the Due column of the CVEs tab). "
                  "CVEs: the worst CVE that triggered an alert (empty when the data no longer holds the alert's "
                  "CVEs), then how many other loaded CVEs the container has: click the CVE for that CVE, "
                  "click +N more for every CVE of the workload on the CVEs tab.", refs + [sql(s)],
@@ -1273,25 +1308,41 @@ pc AS (SELECT cve, COUNT(*) AS n, GROUP_CONCAT(CASE WHEN rn <= 2 THEN {fix_block
 
 
 def cves_table():
-    w, refs = with_views("rv", "v", "w", "e", "k", "x")
-    s = f"""{w}, {FIX_CVE}, {CVE_ROWS}, {FIX_BLOCKS}
+    w, refs = with_views("rv", "v", "w", "e", "k", "x", "pub", "fxs", "due")
+    s = f"""{w}, {FIX_CVE}, {CVE_ROWS}, {FIX_BLOCKS},
+dd AS (SELECT cve, MIN(due_at) AS due_at FROM due GROUP BY cve)
 SELECT CASE r.sevr WHEN 3 THEN 'critical' WHEN 2 THEN 'high' ELSE 'medium' END AS sev, r.cve AS CVE,
   CASE WHEN r.kev = 1 THEN {kev_chip('r.ransom')} ELSE '' END AS KEV,
   CASE WHEN r.epss >= 0 THEN r.epss END AS EPSS,
+  CAST(FLOOR((UNIX_TIMESTAMP() - pub.published) / 86400) AS SIGNED) AS age,
+  CAST(FLOOR((UNIX_TIMESTAMP() - fxs.seen) / 86400) AS SIGNED) AS fixseen,
+  CASE WHEN dd.due_at IS NULL THEN ''
+    WHEN dd.due_at < UNIX_TIMESTAMP() THEN {chip_sql(f"CONCAT({span(LATE.format('dd'))}, ' overdue')", RED)}
+    ELSE CONCAT({span("dd.due_at - UNIX_TIMESTAMP()")}, ' left') END AS Due,
   CONCAT(pc.blocks, CASE WHEN pc.n > 2 THEN CONCAT('<span style="color:{NEUTRAL};font-size:12px">+', pc.n - 2,
     '&nbsp;more</span>') ELSE '' END) AS Fix,
   {access_chip("CASE WHEN r.exposure = 0 THEN NULL ELSE r.exposure END")} AS Exposure, r.loaded AS Workloads,
   {advisory("r.cve")} AS Advisory
-FROM r LEFT JOIN pc ON pc.cve = r.cve ORDER BY r.kev DESC, r.ransom DESC, r.epss DESC, r.sevr DESC, r.cve"""
+FROM r LEFT JOIN pc ON pc.cve = r.cve LEFT JOIN pub ON pub.cve = r.cve LEFT JOIN fxs ON fxs.cve = r.cve
+LEFT JOIN dd ON dd.cve = r.cve ORDER BY r.kev DESC, r.ransom DESC, r.epss DESC, r.sevr DESC, r.cve"""
     return table("CVEs", "One row per CVE (following Show), exploited first: on CISA's KEV catalog or ENISA's "
                  "exploited list, then by EPSS (the "
                  "chance of exploitation in the next 30 days, orange from 10%), then severity (purple critical, red "
                  "high, orange medium). Fix: per package the installed version and the smallest fixed "
                  "version above it (two packages, then +N more). Workloads: workloads that load it (Show all: that "
                  "run an image with it). Exposure: the most open way in to those workloads. Click a CVE to see where "
-                 "it is loaded. KEV · ransomware: CISA knows ransomware campaigns use it.",
+                 "it is loaded. KEV · ransomware: CISA knows ransomware campaigns use it. Age: days since the CVE was "
+                 "published (empty while the exporter has not looked it up yet). Fix seen: days since the exporter "
+                 "first saw a fix for it, which is not the day the fix was released (empty without a fix, or "
+                 "without the exporter's cache volume). Due: the time left until, or over, the earliest SLA "
+                 "deadline of the selected workloads that load it (empty without SLA terms on the exporter).",
                  refs + [sql(s)],
-                 html("KEV", "Fix", "Exposure", "Advisory") + [EPSS_COLUMN, SEV_STRIPE, dlink("CVE", "CVEs", cve=fld("CVE"))]
+                 html("KEV", "Fix", "Exposure", "Advisory", "Due")
+                 + [EPSS_COLUMN, SEV_STRIPE, dlink("CVE", "CVEs", cve=fld("CVE")),
+                    by("age", {"id": "displayName", "value": "Age (days)"}, {"id": "custom.width", "value": 120},
+                       {"id": "noValue", "value": "–"}),
+                    by("fixseen", {"id": "displayName", "value": "Fix seen (days)"},
+                       {"id": "custom.width", "value": 155}, {"id": "noValue", "value": "–"}), width("Due", 120)]
                  + [width("CVE", 190), width("KEV", 150), width("EPSS", 75), width("Workloads", 105),
                     width("Exposure", 105), width("Advisory", 85)], f"No CVEs match ({NEED_SELECTION})")
 
@@ -1942,6 +1993,11 @@ def change_facts(since):
                 expr = wk(expr)
             out.append({"refId": ref + ("B" if b else ""), "expr": fb(expr, labels), "format": "table",
                         "instant": True, "range": False, "hide": True})
+    # The SLA deadline of every finding now (the value). A deadline that passed between B and now is a change of its
+    # own: nothing in the scan data changed, and still an alert started. Only the current series is needed for it.
+    due = wk(f'kubescape_workload_finding_due_timestamp_seconds{{{C}, {NS}, {WL}, cve=~"$cve"}}')
+    out.append({"refId": "CD", "expr": fb(due, CH_KEY), "format": "table", "instant": True, "range": False,
+                "hide": True})
     last = f"kubescape_cve_exporter_last_success_timestamp_seconds{{{C}}}"
     # CAB > 0: the exporter and kube-state-metrics had data at B and the exporter has data now; without one of them
     # every row would read new workload, or fixed.
@@ -1986,7 +2042,8 @@ def change_rows(since_sql, alert_only, show_sql="'$show'"):
     """WITH clause (ending in CTE ch) and targets: one row per changed workload container and CVE (every CVE of its
     image(s); with Show loaded only those loaded now or at B) or exposure change. ch columns: namespace, workload,
     container, cve, package, sevr, np (packages), kind (new/attr/resolved/exposure), why (REASONS index), kv/ep/sv
-    (KEV, EPSS, severity: 1 up, 2 down), alert, grp (sort group), expl (newly exploitable), fixav, version, fix, fv,
+    (KEV, EPSS, severity: 1 up, 2 down), od (its SLA deadline passed since B), alert, grp (sort group), expl (newly
+    exploitable), fixav, version, fix, fv,
     note (exposure: the loaded critical and KEV CVEs), l1/l0 (loaded now / at B). Becoming loaded is new and no longer
     loaded is resolved with either Show, so Show all is always Show loaded plus the not-loaded CVEs. No rows without data at B (CAB). The chips are
     named by reason_text() (pills in Grafana)."""
@@ -2003,6 +2060,7 @@ en AS (SELECT cve, MAX(__value__) AS epss FROM CE WHERE __value__ >= 0 GROUP BY 
 eb AS (SELECT cve, MAX(__value__) AS epss FROM CEB WHERE __value__ >= 0 GROUP BY cve),
 xn AS (SELECT namespace, workload, MAX({ACCESS_RANK}) AS a FROM CX WHERE __value__ >= 0 GROUP BY namespace, workload),
 xb AS (SELECT DISTINCT namespace, workload, 0 AS a FROM CXB WHERE __value__ >= 0),
+dn AS (SELECT {_key('CD')} AS k, __value__ AS du, (SELECT __value__ FROM CNW) AS t FROM CD WHERE __value__ >= 0),
 nr AS (SELECT nk.*, CASE WHEN nk.ran = 1 THEN 9 WHEN sc.container IS NOT NULL THEN 2 ELSE 3 END AS why
   FROM nk LEFT JOIN bk ON {_keys("nk", "bk")}
   LEFT JOIN (SELECT DISTINCT namespace, wk, container FROM wbe) AS sc ON sc.namespace = nk.namespace
@@ -2016,9 +2074,10 @@ at AS (SELECT nk.*, bk.ld AS lb, CASE WHEN nk.ld = 1 AND bk.ld = 0 THEN 1 WHEN n
       WHEN COALESCE(en.epss, 0) < {EPSS_MIN} AND COALESCE(eb.epss, 0) >= {EPSS_MIN} THEN 2 ELSE 0 END AS ep,
     CASE WHEN nk.sevr = 3 AND bk.sevr < 3 THEN 1 WHEN nk.sevr < 3 AND bk.sevr = 3 THEN 2 ELSE 0 END AS sv,
     CASE WHEN nk.fix = 1 AND bk.fix = 0 THEN 1 ELSE 0 END AS fa,
+    CASE WHEN dn.du < dn.t AND dn.du >= dn.t - {since_seconds(since_sql)} THEN 1 ELSE 0 END AS od,
     CASE WHEN {_exploitable("nk", "kn", "en")} OR {_exploitable("bk", "kb", "eb")} THEN 1 ELSE 0 END AS ex
   FROM nk JOIN bk ON {_keys("nk", "bk")} LEFT JOIN kn ON kn.cve = nk.cve LEFT JOIN kb ON kb.cve = nk.cve
-  LEFT JOIN en ON en.cve = nk.cve LEFT JOIN eb ON eb.cve = nk.cve),
+  LEFT JOIN en ON en.cve = nk.cve LEFT JOIN eb ON eb.cve = nk.cve LEFT JOIN dn ON dn.k = nk.k),
 rr AS (SELECT bk.*, CASE WHEN wc.container IS NULL THEN 6 ELSE 4 END AS why
   FROM bk LEFT JOIN nk ON {_keys("bk", "nk")}
   LEFT JOIN (SELECT DISTINCT namespace, wk, container FROM wno) AS wc ON wc.namespace = bk.namespace
@@ -2037,22 +2096,23 @@ xl AS (SELECT nk.namespace, nk.workload, 1 AS nx, GROUP_CONCAT(DISTINCT CASE WHE
 cha AS (
   SELECT {", ".join("nr." + c for c in cols.split(", "))}, 'new' AS kind, why, 0 AS kv, 0 AS ep, 0 AS sv,
     CASE WHEN nr.ld = 1 AND {_exploitable("nr", "kn", "en")} THEN 1 ELSE 0 END AS alert, 1 AS grp, 0 AS expl,
-    0 AS fixav, version, fix, fv, '' AS note, nr.ld AS l1, 0 AS l0
+    0 AS fixav, version, fix, fv, '' AS note, nr.ld AS l1, 0 AS l0, 0 AS od
   FROM nr LEFT JOIN kn ON kn.cve = nr.cve LEFT JOIN en ON en.cve = nr.cve
   UNION ALL
   SELECT {cols}, CASE lc WHEN 1 THEN 'new' WHEN 2 THEN 'resolved' ELSE 'attr' END,
     CASE lc WHEN 1 THEN 1 WHEN 2 THEN 5 ELSE 0 END, kv, ep, sv,
-    CASE WHEN (ld = 1 AND (kv + ep + sv > 0 OR (fa = 1 AND sevr = 3))) OR (lc > 0 AND ex = 1) THEN 1 ELSE 0 END,
-    CASE WHEN kv = 1 OR ep = 1 OR sv = 1 THEN 1 WHEN fa = 1 THEN 2 WHEN lc > 0 THEN 5 ELSE 4 END,
-    CASE WHEN kv = 1 OR ep = 1 THEN 1 ELSE 0 END, fa, version, fix, fv, '', ld, lb
-  FROM at WHERE kv + ep + sv + fa + lc > 0 AND ({show_sql} = 'all' OR ld = 1 OR lb = 1)
+    CASE WHEN (ld = 1 AND (kv + ep + sv + od > 0 OR (fa = 1 AND sevr = 3))) OR (lc > 0 AND ex = 1) THEN 1 ELSE 0 END,
+    CASE WHEN kv = 1 OR ep = 1 OR sv = 1 OR od = 1 THEN 1 WHEN fa = 1 THEN 2 WHEN lc > 0 THEN 5 ELSE 4 END,
+    CASE WHEN kv = 1 OR ep = 1 THEN 1 ELSE 0 END, fa, version, fix, fv, '', ld, lb, od
+  FROM at WHERE kv + ep + sv + fa + lc + od > 0 AND ({show_sql} = 'all' OR ld = 1 OR lb = 1)
   UNION ALL
   SELECT {", ".join("rr." + c for c in cols.split(", "))}, 'resolved', why, 0, 0, 0,
-    CASE WHEN rr.ld = 1 AND {_exploitable("rr", "kb", "eb")} THEN 1 ELSE 0 END, 4, 0, 0, version, fix, fv, '', 0, rr.ld
+    CASE WHEN rr.ld = 1 AND {_exploitable("rr", "kb", "eb")} THEN 1 ELSE 0 END, 4, 0, 0, version, fix, fv, '', 0, rr.ld,
+    0
   FROM rr LEFT JOIN kb ON kb.cve = rr.cve LEFT JOIN eb ON eb.cve = rr.cve
   UNION ALL
   SELECT xc.namespace, xc.workload, '', '', '', 0, 0, 'exposure', 8 - xc.nx, 0, 0, 0,
-    CASE WHEN COALESCE(xl.cves, '') <> '' THEN 1 ELSE 0 END, 3, 0, 0, '', 0, '', COALESCE(xl.cves, ''), 0, 0
+    CASE WHEN COALESCE(xl.cves, '') <> '' THEN 1 ELSE 0 END, 3, 0, 0, '', 0, '', COALESCE(xl.cves, ''), 0, 0, 0
   FROM xc JOIN xl ON xl.namespace = xc.namespace AND xl.workload = xc.workload AND xl.nx = xc.nx),
 ch AS (SELECT * FROM cha WHERE (SELECT __value__ FROM CAB) > 0{" AND alert = 1" if alert_only else ""})"""
     # One line: the indentation alone costs a few hundred of the 10000 characters an SQL expression may have.
@@ -2069,7 +2129,7 @@ def _flags():
     pct_ = round(EPSS_MIN * 100)
     return [("kv", ("on KEV", RED), ("off KEV", FIX_C)), ("ep", (f"EPSS ≥ {pct_}%", AMBER), (f"EPSS < {pct_}%", FIX_C)),
             ("sv", ("now critical", SEV["critical"]), ("no longer critical", FIX_C)),
-            ("fixav", ("fix available", FIX_C), None)]
+            ("fixav", ("fix available", FIX_C), None), ("od", ("past SLA deadline", RED), None)]
 
 
 def reason_text(t, changes=False):
@@ -2161,7 +2221,8 @@ ORDER BY ch.alert DESC, ch.grp, ch.sevr DESC, CASE WHEN ch.kind = 'exposure' THE
                  "exposure changed. new: new image (the CVE came with another image), new workload, newly found. "
                  "now loaded / no longer loaded: only the load status changed, in the same image (a restart makes a "
                  "pod load more at start); listed after the other changes. Changed: on KEV or off KEV, EPSS ≥ 10% or below, now critical or no longer "
-                 "critical, fix available. Exposure rows list the loaded "
+                 "critical, fix available, past SLA deadline (its deadline passed since the comparison moment). "
+                 "Exposure rows list the loaded "
                  "critical and KEV CVEs the change puts within (or out of) reach. Resolved: fixed (no longer "
                  "in the image), workload gone. A workload is matched without a trailing revision hash (Crossplane "
                  "providers); a container whose new image has no "

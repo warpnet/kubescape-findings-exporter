@@ -11,5 +11,5 @@ done
 helm template x "$ROOT/chart" --namespace kubescape --set prometheusRule.enabled=true \
   | yq 'select(.kind == "PrometheusRule") | .spec
         | del(.groups[].rules[].for) | del(.groups[].rules[]."keep_firing_for")' > "$E/rules.yaml"
-for c in lab dev tool prod stage; do mkdir -p "$E/www/$c"; python3 -I "$E/gen_metrics.py" $c > "$E/www/$c/metrics"; done
+for c in lab dev tool prod stage sla; do mkdir -p "$E/www/$c"; python3 -I "$E/gen_metrics.py" $c > "$E/www/$c/metrics"; done
 python3 -I "$E/gen_metrics.py" lab exporter > "$E/www/lab/exporter"
