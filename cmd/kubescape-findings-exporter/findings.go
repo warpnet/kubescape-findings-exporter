@@ -40,7 +40,7 @@ func priority(f Finding) int {
 var findingKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true}
 
 // BuildFindings joins the snapshot with the KEV and EPSS feeds; either feed may be nil. Sorted.
-func BuildFindings(s Snapshot, kev map[string]string, epss map[string]EPSS) []Finding {
+func BuildFindings(s Snapshot, exploited map[string]Exploited, epss map[string]EPSS) []Finding {
 	type running struct{ namespace, container, digest string }
 	runs := map[running]bool{}
 	for _, r := range s.Running {
@@ -72,7 +72,7 @@ func BuildFindings(s Snapshot, kev map[string]string, epss map[string]EPSS) []Fi
 		if f == nil {
 			// The feeds are keyed by CVE: a GHSA or GO ID is looked up through its alias, and keeps its own ID.
 			cve := cmp.Or(s.Aliases[r.CVE], r.CVE)
-			_, onKEV := kev[cve]
+			_, onKEV := exploited[cve]
 			e, scored := epss[cve]
 			f = &Finding{Namespace: r.Namespace, Workload: r.Workload, Kind: r.Kind, Container: r.Container,
 				Digest: r.Digest, CVE: r.CVE, Severity: "unknown", KEV: onKEV,

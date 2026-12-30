@@ -104,8 +104,11 @@ for cve, k, sev, pkg, ver, fix, rel, epss, kev in CVES:
         m("kubescape_cve_epss_score", {"cve": cve}, epss)
         m("kubescape_cve_epss_percentile", {"cve": cve}, min(1, epss + 0.05))
     if kev:
-        # CVE-2026-1001: CISA knows ransomware campaigns use it ("KEV · ransomware").
-        m("kubescape_cve_kev", {"cve": cve, "ransomware": "known" if cve == "CVE-2026-1001" else "unknown"})
+        # CVE-2026-1001: on both lists, and CISA knows ransomware campaigns use it ("KEV · ransomware"). Any other
+        # one: only ENISA lists it, so its ransomware use is unknown.
+        both = cve == "CVE-2026-1001"
+        m("kubescape_cve_kev", {"cve": cve, "ransomware": "known" if both else "unknown",
+                                "source": "cisa,enisa" if both else "enisa", "euvd": "EUVD-" + cve[4:]})
 # A stale "loaded" series: litellm ran keycloak's image (d2) before; storage still has that scan. litellm now runs d1,
 # d2 still runs in keycloak. It must not count as loaded in litellm.
 if cluster == "lab" and not baseline:
@@ -158,9 +161,10 @@ for e in EXPOSURE:
     m("kubescape_workload_exposure_info", dict(zip(("namespace", "workload", "kind", "via", "gateway", "hostname",
                                                     "access"), e)))
 m("kubescape_cve_exporter_last_success_timestamp_seconds", {}, now - (7200 if cluster == "prod" else 60))
-# dev: the EPSS feed failed for 4 days ("exploit data is old"); tool: only a posture feed did (no such text).
-for feed in ("epss", "kev", "frameworks"):
-    stale = (cluster, feed) in (("dev", "epss"), ("tool", "frameworks"))
+# dev: the EPSS feed failed for 4 days ("exploit data is old"), on stage the EUVD feed (the same); tool: only a posture
+# feed did (no such text).
+for feed in ("epss", "kev", "euvd", "frameworks"):
+    stale = (cluster, feed) in (("dev", "epss"), ("stage", "euvd"), ("tool", "frameworks"))
     m("kubescape_cve_exporter_feed_last_success_timestamp_seconds", {"feed": feed}, now - (4 * 86400 if stale else 3600))
 m("kubescape_cve_exporter_feed_data_timestamp_seconds", {"feed": "epss"}, now - 86400)
 m("kubescape_cve_exporter_feed_data_timestamp_seconds", {"feed": "kev"}, now - 172800)

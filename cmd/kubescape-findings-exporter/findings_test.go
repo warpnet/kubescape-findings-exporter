@@ -57,7 +57,8 @@ func TestBuildFindings(t *testing.T) {
 		Running: []RunningContainer{{"app", "init", digestA, true}, {"app", "nginx", digestA, false},
 			{"app", "nginx", digestB, false}},
 	}
-	kev := map[string]string{"CVE-9": "known"}
+	// Only ENISA lists it, and the finding is a GHSA ID: its CVE alias is looked up.
+	kev := map[string]Exploited{"CVE-9": {Source: "enisa"}}
 	epss := map[string]EPSS{"CVE-1": {0.1, 0.9}, "CVE-3": {0.0999, 0.9}}
 
 	want := []Finding{

@@ -108,20 +108,23 @@
       keep_firing_for: 15m
       labels:
         severity: critical
-    # Exploit data from the exporter's feeds. KEV: exploited in the wild now (CISA), whatever the severity within the
-    # exporter's floor. Critical only when the workload can be reached from outside the cluster; otherwise a warning,
-    # like a fixable critical: an attacker first needs another way in. EPSS: probability of exploitation in the next
-    # 30 days (FIRST); KEV CVEs are left out, they already alert.
+    # Exploit data from the exporter's feeds. KEV: exploited in the wild now (on CISA's KEV catalog or ENISA's EUVD
+    # exploited list; the exporter merges them), whatever the severity within the exporter's floor. Critical only
+    # when the workload can be reached from outside the cluster; otherwise a warning, like a fixable critical: an
+    # attacker first needs another way in. EPSS: probability of exploitation in the next 30 days (FIRST); KEV CVEs
+    # are left out, they already alert.
     - alert: VulnerabilityRelevantKEVExposed
       annotations:
         summary: >-
           {{ $labels.namespace }}/{{ $labels.workload }} container {{ $labels.container }} loads {{ $value }}
-          CVE(s) that are exploited in the wild (CISA KEV) and can be reached from outside the cluster.
+          CVE(s) that are exploited in the wild (CISA KEV or ENISA EUVD) and can be reached from outside the
+          cluster.
         description: >-
           Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.workload }} on
-          {{ $labels.cluster }} loads packages with CVEs on CISA's Known Exploited Vulnerabilities list, and the
-          workload can be reached from outside the cluster: attackers use these CVEs now. Update, mitigate or limit
-          its exposure first. The Vulnerabilities dashboard lists the CVEs and how it is reached.
+          {{ $labels.cluster }} loads packages with CVEs on CISA's Known Exploited Vulnerabilities catalog or ENISA's
+          exploited list, and the workload can be reached from outside the cluster: attackers use these CVEs now.
+          Update, mitigate or limit its exposure first. The Vulnerabilities dashboard lists the CVEs and how it is
+          reached.
         dashboard_url: GRAFANA_URL/d/kubescape-vulnerabilities/vulnerabilities?var-cluster={{ $labels.cluster }}&var-namespace={{ $labels.namespace }}&var-workload={{ $labels.workload }}
       expr: |-
         count by (cluster, namespace, workload, container) (
@@ -137,11 +140,12 @@
       annotations:
         summary: >-
           {{ $labels.namespace }}/{{ $labels.workload }} container {{ $labels.container }} loads {{ $value }}
-          CVE(s) that are exploited in the wild (CISA KEV).
+          CVE(s) that are exploited in the wild (CISA KEV or ENISA EUVD).
         description: >-
           Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.workload }} on
-          {{ $labels.cluster }} loads packages with CVEs on CISA's Known Exploited Vulnerabilities list: attackers
-          use them now. Update or mitigate this first. The Vulnerabilities dashboard lists the CVEs.
+          {{ $labels.cluster }} loads packages with CVEs on CISA's Known Exploited Vulnerabilities catalog or ENISA's
+          exploited list: attackers use them now. Update or mitigate this first. The Vulnerabilities dashboard lists
+          the CVEs.
         dashboard_url: GRAFANA_URL/d/kubescape-vulnerabilities/vulnerabilities?var-cluster={{ $labels.cluster }}&var-namespace={{ $labels.namespace }}&var-workload={{ $labels.workload }}
       expr: |-
         count by (cluster, namespace, workload, container) (
@@ -183,7 +187,8 @@
       labels:
         severity: warning
     # The download works but the data itself is old: the publisher stopped updating it, or the URL serves a frozen
-    # file. EPSS is published daily; KEV a few times a week, with quiet weeks.
+    # file. EPSS is published daily; KEV a few times a week, with quiet weeks. The EUVD list has no publication date,
+    # so only KubescapeCveFeedStale covers it.
     - alert: KubescapeCveFeedDataOld
       annotations:
         summary: The data of the {{ $labels.feed }} feed is older than expected.

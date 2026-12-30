@@ -34,6 +34,42 @@ type KEVFeed struct {
 	Released time.Time
 }
 
+// EUVDEntry is one CVE on ENISA's EUVD list of exploited vulnerabilities. ID is the EUVD id, empty when the list has
+// none. CISA and ENISA say which catalog names the CVE according to the list's sources.
+type EUVDEntry struct {
+	ID          string
+	CISA, ENISA bool
+}
+
+// EUVDFeed is ENISA's list of exploited vulnerabilities, keyed by CVE ID. It has no publication date.
+type EUVDFeed struct{ Entries map[string]EUVDEntry }
+
+// Exploited is one CVE known to be exploited in the wild, merged from the CISA and the EUVD feed. Source is "cisa",
+// "enisa" or "cisa,enisa"; Ransomware is CISA's field, "unknown" for a CVE the CISA feed does not hold.
+type Exploited struct{ Source, EUVD, Ransomware string }
+
+// mergeExploited joins the two lists; either may be nil (the feed is off or not downloaded yet), and the result then
+// says what is known. Neither list contains the other: EUVD marks CVEs as CISA's that CISA's file does not hold
+// (3 on 2026-12-30), so a CVE counts as CISA's when either feed says so.
+func mergeExploited(kev map[string]string, euvd map[string]EUVDEntry) map[string]Exploited {
+	out := make(map[string]Exploited, max(len(kev), len(euvd)))
+	for cve, e := range euvd {
+		source := "cisa"
+		if _, ok := kev[cve]; e.ENISA && (e.CISA || ok) {
+			source = "cisa,enisa"
+		} else if e.ENISA {
+			source = "enisa"
+		}
+		out[cve] = Exploited{source, e.ID, cmp.Or(kev[cve], "unknown")}
+	}
+	for cve, ransomware := range kev {
+		if _, ok := out[cve]; !ok {
+			out[cve] = Exploited{"cisa", "", ransomware}
+		}
+	}
+	return out
+}
+
 // FrameworksFeed is regolibrary's control-to-framework mapping: control ID → the frameworks it is in (sorted), and
 // control ID → its name.
 type FrameworksFeed struct {
@@ -232,6 +268,32 @@ func parseKEV(r io.Reader) (KEVFeed, error) {
 		return KEVFeed{}, errors.New("kev: no dateReleased")
 	}
 	return KEVFeed{Entries: m, Released: doc.DateReleased}, nil
+}
+
+// parseEUVD reads ENISA's EUVD list of exploited vulnerabilities: a JSON array.
+func parseEUVD(r io.Reader) (EUVDFeed, error) {
+	var doc []struct {
+		CVEID   string   `json:"cveId"`
+		EUVDID  string   `json:"euvdId"`
+		Sources []string `json:"sources"`
+	}
+	if err := json.NewDecoder(r).Decode(&doc); err != nil {
+		return EUVDFeed{}, fmt.Errorf("euvd: %w", err)
+	}
+	m := map[string]EUVDEntry{}
+	for _, v := range doc {
+		if v.CVEID == "" {
+			continue
+		}
+		cisa := slices.Contains(v.Sources, "cisa_kev")
+		// Any other source, also one ENISA adds later, is ENISA's own listing: an entry without a source we know
+		// is still on the list, and no source at all would hide that it is exploited.
+		m[v.CVEID] = EUVDEntry{v.EUVDID, cisa, !cisa || len(v.Sources) > 1}
+	}
+	if len(m) == 0 {
+		return EUVDFeed{}, errors.New("euvd: no vulnerabilities")
+	}
+	return EUVDFeed{Entries: m}, nil
 }
 
 // fetchFeed downloads url and parses it. Any error leaves the caller's previous data in place.

@@ -128,7 +128,7 @@ FACTS = {
     "PAL": (("alertname", "alertstate", "severity", "namespace", "workload", "container"),
            f'ALERTS{{alertstate=~"firing|pending", {C}, alertname=~"VulnerabilityRelevant.*", {NS}, {WL}}}'),
     # Health alerts that make the data untrustworthy or the exploit data old. feed: the exporter also downloads posture
-    # feeds (frameworks, sections); only a stale EPSS or KEV feed makes the exploit data old.
+    # feeds (frameworks, sections); only a stale EPSS, KEV or EUVD feed makes the exploit data old.
     "PH": (("alertname", "feed"), f'ALERTS{{alertstate="firing", {C}, alertname=~"KubescapeCveExporterFailing|'
                           'KubescapeDailyScanMissing|KubescapeCveFeedStale|KubescapeCveFeedDataOld"}'),
     # CVE series that did not exist 24h ago ("new").
@@ -553,7 +553,7 @@ pw AS (SELECT COUNT(DISTINCT CASE WHEN severity IN ('critical', 'warning') THEN 
 {categories("alp", "p", False)},
 hh AS (SELECT COALESCE(MAX(CASE WHEN alertname IN {STALE_ALERTS} THEN 1 END), 0) AS stale,
     COALESCE(MAX(CASE WHEN alertname IN ('KubescapeCveFeedStale', 'KubescapeCveFeedDataOld')
-      AND feed IN ('epss', 'kev') THEN 1 END), 0) AS oldfeed
+      AND feed IN ('epss', 'kev', 'euvd') THEN 1 END), 0) AS oldfeed
   FROM h),
 t AS (SELECT (SELECT __value__ FROM LS) AS ls, (SELECT __value__ FROM EP) AS ep, (SELECT __value__ FROM KV) AS kv,
     (SELECT __value__ FROM CNW) AS cnw),
@@ -747,7 +747,8 @@ s AS (SELECT a1.*, a2.*, xm.m FROM a1, a2, xm)
 SELECT s.*, CONCAT('<div style="display:flex">', {', '.join(funnel_column(i) for i in range(1, 5))}, '</div>') AS Funnel
 FROM s"""
     return table("Funnel", "Unique critical and high CVEs, from everything in the running images to what is loaded, "
-                 "exploitable (on CISA's KEV list, or an EPSS of 10% or more) and exploitable in a workload that can "
+                 "exploitable (on CISA's KEV catalog or ENISA's exploited list, or an EPSS of 10% or more) and "
+                 "exploitable in a workload that can "
                  "be reached from outside the cluster. Each step is part of the one before. The bar is as wide as the "
                  "step's share of the first: purple critical, red high. Click a step to list its CVEs (the list "
                  "cannot be filtered to exploitable or exposed, it is sorted that way). The Exposure status card "
@@ -1074,8 +1075,8 @@ ORDER BY prio_sort, c_sort DESC, exp_sort DESC, h_sort DESC, an.namespace, an.wo
                  "urgent loaded CVE: exploited and exposed, critical and exposed, exploited, an EPSS of 10% or more, "
                  "a critical with a fix, a critical without; then loaded criticals, exposure, loaded highs. "
                  "init: an init container, which runs briefly "
-                 "at start, so nothing of its image is loaded. KEV: loaded CVEs on CISA's Known Exploited "
-                 "Vulnerabilities list. EPSS: the highest chance of exploitation in the next 30 days among its "
+                 "at start, so nothing of its image is loaded. KEV: loaded CVEs on CISA's KEV catalog or "
+                 "ENISA's exploited list. EPSS: the highest chance of exploitation in the next 30 days among its "
                  "loaded CVEs (a row holds several CVEs, so the highest one) (orange from 10%, the alert threshold; – when none has a score). Loaded and All: unique "
                  "critical (purple), high (red) and medium (orange) CVEs whose package the container loads at runtime "
                  "and all in its image. "
@@ -1282,7 +1283,8 @@ SELECT CASE r.sevr WHEN 3 THEN 'critical' WHEN 2 THEN 'high' ELSE 'medium' END A
   {access_chip("CASE WHEN r.exposure = 0 THEN NULL ELSE r.exposure END")} AS Exposure, r.loaded AS Workloads,
   {advisory("r.cve")} AS Advisory
 FROM r LEFT JOIN pc ON pc.cve = r.cve ORDER BY r.kev DESC, r.ransom DESC, r.epss DESC, r.sevr DESC, r.cve"""
-    return table("CVEs", "One row per CVE (following Show), exploited first: on CISA's KEV list, then by EPSS (the "
+    return table("CVEs", "One row per CVE (following Show), exploited first: on CISA's KEV catalog or ENISA's "
+                 "exploited list, then by EPSS (the "
                  "chance of exploitation in the next 30 days, orange from 10%), then severity (purple critical, red "
                  "high, orange medium). Fix: per package the installed version and the smallest fixed "
                  "version above it (two packages, then +N more). Workloads: workloads that load it (Show all: that "
@@ -1315,7 +1317,8 @@ t AS (SELECT COALESCE(SUM(kev), 0) AS kev, COALESCE(SUM(CASE WHEN epss >= {EPSS_
     COALESCE(SUM(CASE WHEN fixes IS NOT NULL AND fixes <> '' THEN 1 ELSE 0 END), 0) AS fixed,
     COALESCE(SUM(CASE WHEN exposure > 0 THEN 1 ELSE 0 END), 0) AS exposed FROM r)
 SELECT {needs_selection("CONCAT(" + row + ")")} AS Exploitability FROM t"""
-    return table("Exploitability", "How many CVEs of the selection (following Show) are on CISA's KEV list, have an "
+    return table("Exploitability", "How many CVEs of the selection (following Show) are on CISA's KEV catalog or "
+                 "ENISA's exploited list, have an "
                  "EPSS of 10% or more, have a fixed version, and are in a workload that can be reached from outside "
                  "the cluster (any severity, exploitable or not: not the funnel's last step).",
                  refs + [PV_SHOWN, sql(s)], html("Exploitability"), "No CVEs", header=False)
@@ -1522,7 +1525,8 @@ ORDER BY bc.kev DESC, bc.lc DESC, bc.lt DESC, bi.imgs DESC, bc.package"""
                  "a dependency or base image layer that many images share: one fix, many images. Fix: the package, "
                  "the installed version (or how many versions) and the highest of the per-image fixed versions. "
                  "Images and Workloads: where the package is installed with a fix available. Clears: the unique "
-                 "critical, high and medium CVEs, loaded (solid) and all (tinted). KEV: loaded CVEs on CISA's KEV list it "
+                 "critical, high and medium CVEs, loaded (solid) and all (tinted). KEV: loaded CVEs on CISA's KEV "
+                 "catalog or ENISA's exploited list it "
                  "clears. KEV first, then loaded criticals.",
                  refs + [sql(s)], html("Fix", "KEV", *cols)
                  + [width("Images", 90), width("Workloads", 100), width("KEV", 85)] + [width(c, 150) for c in cols],
@@ -1566,7 +1570,8 @@ b AS (SELECT COUNT(*) AS bumps, COUNT(DISTINCT digest) AS imgs
   FROM (SELECT DISTINCT digest, package, version FROM sc WHERE fix_state = 'fixed') AS q)
 SELECT {needs_selection(COVERAGE.format(row=row))} AS Coverage FROM t, b"""
     return table("Fix coverage", "Of the unique CVEs of the selection (following Show): how many have a fixed "
-                 "version, how many of those on CISA's KEV list, how many package bumps (in how many images) fix "
+                 "version, how many of those on CISA's KEV catalog or ENISA's exploited list, how many package bumps "
+                 "(in how many images) fix "
                  "them, and how many criticals have no fix yet. The bar is the share with a fix.",
                  refs + [PV_SHOWN, sql(s)], html("Coverage"), "No CVEs", header=False)
 
@@ -1663,7 +1668,8 @@ SELECT CONCAT({row}, '<div style="font-size:12px;margin:8px 12px 0;color:',
   ELSE '{NEUTRAL}">A loaded KEV or critical behind an entry point fires a critical alert.' END, '</div>') AS Risk
 FROM t, a"""
     return table("Risk behind the entry points", "Of the selected workloads: how many can be reached from outside "
-                 "the cluster, and how many of those load a CVE on CISA's KEV list (VulnerabilityRelevantKEVExposed), "
+                 "the cluster, and how many of those load a CVE on CISA's KEV catalog or ENISA's exploited list "
+                 "(VulnerabilityRelevantKEVExposed), "
                  "a critical CVE (VulnerabilityRelevantCriticalExposed) or a CVE with an EPSS of 10% or more.",
                  refs + [sql(s)], html("Risk"), "No workloads", header=False)
 
@@ -1802,7 +1808,8 @@ def data_health():
          + ", ".join(f"(SELECT __value__ AS v FROM A{i}) AS a{i}" for i in range(u + 1)))
     return table("Data health", "How old the data behind this dashboard is, red once the matching alert fires. EPSS "
                  "(FIRST, daily) and KEV (CISA, a few times a week): when the publisher released the data the exporter "
-                 "has (KubescapeCveFeedDataOld). Exporter last list: KubescapeCveExporterFailing. Last daily scan: the "
+                 "has (KubescapeCveFeedDataOld); ENISA's exploited list has no such date. Exporter last list: "
+                 "KubescapeCveExporterFailing. Last daily scan: the "
                  "kubevuln-scheduler CronJob (KubescapeDailyScanMissing). Feed downloads: the oldest successful feed "
                  "download (KubescapeCveFeedStale). Images not scanned: running images without any Kubescape scan, "
                  "which no other panel counts (no alert; the Images tab lists them).", refs + [sql(s)], html("Health"),
@@ -2235,7 +2242,8 @@ def build():
             "title": "Vulnerabilities",
             "description": "Are we vulnerable now, and what do we fix today? CVEs in the images running on the "
                            "cluster from the Kubescape operator through kubescape-findings-exporter, with runtime "
-                           "relevancy, EPSS, CISA KEV and exposure. The verdict follows the vulnerability alerts.",
+                           "relevancy, EPSS, known exploited CVEs (CISA KEV, ENISA EUVD) and exposure. The verdict "
+                           "follows the vulnerability alerts.",
             "tags": ["security", "kubescape"],
             "editable": True,
             "cursorSync": "Crosshair",
