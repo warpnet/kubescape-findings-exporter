@@ -37,6 +37,7 @@ spec:
             - --feed-interval={{ .Values.feeds.interval }}
             - --epss-url={{ .Values.feeds.epssURL }}
             - --kev-url={{ .Values.feeds.kevURL }}
+            - --euvd-url={{ .Values.feeds.euvdURL }}
             - --frameworks-url={{ .Values.feeds.frameworksURL }}
             - --sections-url={{ .Values.feeds.sectionsURL }}
           env:

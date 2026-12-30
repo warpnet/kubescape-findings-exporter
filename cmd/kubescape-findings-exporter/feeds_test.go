@@ -5,8 +5,10 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -168,5 +170,69 @@ func TestParseSections(t *testing.T) {
 		if _, err := parseSections(strings.NewReader(body)); err == nil {
 			t.Errorf("%s: want an error, an empty feed must not wipe the previous one", name)
 		}
+	}
+}
+
+func TestParseEUVD(t *testing.T) {
+	f, err := os.Open("testdata/euvd-kev.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	got, err := parseEUVD(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]EUVDEntry{ // the entry without a cveId is skipped
+		"CVE-2021-22555":  {"EUVD-2021-9696", true, false},
+		"CVE-2023-3519":   {"EUVD-2023-44176", true, true},
+		"CVE-2025-25231":  {"EUVD-2025-24160", false, true},
+		"CVE-2026-149358": {"", true, false},
+		"CVE-2026-0001":   {"EUVD-2026-1", false, true}, // a source that does not exist yet: on ENISA's list
+	}
+	if !maps.Equal(got.Entries, want) {
+		t.Fatalf("got %+v, want %+v", got.Entries, want)
+	}
+}
+
+// A broken download must be an error, so the previous list stays.
+func TestParseEUVDRejectsBrokenDocuments(t *testing.T) {
+	for _, doc := range []string{`[]`, `{"message":"unavailable"}`, `<html>`, `[{"euvdId":"EUVD-1"}]`} {
+		if _, err := parseEUVD(strings.NewReader(doc)); err == nil {
+			t.Errorf("parseEUVD(%s): no error", doc)
+		}
+	}
+}
+
+func TestMergeExploited(t *testing.T) {
+	kev := map[string]string{"CVE-1": "known", "CVE-2": "unknown", "CVE-3": "known", "CVE-6": "unknown"}
+	euvd := map[string]EUVDEntry{
+		"CVE-2": {"EUVD-2", true, false},
+		"CVE-3": {"EUVD-3", true, true},
+		"CVE-4": {"EUVD-4", false, true},
+		"CVE-5": {"", true, false},       // EUVD says CISA, the CISA feed does not have it
+		"CVE-6": {"EUVD-6", false, true}, // in the CISA feed, EUVD does not say so
+	}
+	want := map[string]Exploited{
+		"CVE-1": {"cisa", "", "known"},
+		"CVE-2": {"cisa", "EUVD-2", "unknown"},
+		"CVE-3": {"cisa,enisa", "EUVD-3", "known"},
+		"CVE-4": {"enisa", "EUVD-4", "unknown"},
+		"CVE-5": {"cisa", "", "unknown"},
+		"CVE-6": {"cisa,enisa", "EUVD-6", "unknown"},
+	}
+	if got := mergeExploited(kev, euvd); !maps.Equal(got, want) {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+	// One feed off or not downloaded yet: what is known.
+	if got := mergeExploited(kev, nil); got["CVE-3"] != (Exploited{"cisa", "", "known"}) || len(got) != 4 {
+		t.Fatalf("without EUVD: %+v", got)
+	}
+	if got := mergeExploited(nil, euvd); got["CVE-3"] != (Exploited{"cisa,enisa", "EUVD-3", "unknown"}) ||
+		len(got) != 5 {
+		t.Fatalf("without CISA: %+v", got)
+	}
+	if got := mergeExploited(nil, nil); len(got) != 0 {
+		t.Fatalf("without feeds: %+v", got)
 	}
 }

@@ -142,7 +142,9 @@ plugin: critical purple, high red, medium orange. A single severity is a coloure
 column filter works); counts per severity are one segmented bar, solid for loaded CVEs and tinted for all. Red, amber
 and green elsewhere are status (verdict, KEV, EPSS), and exposure is blue. The numbers of each donut stand in a small
 panel next to it, in severity (or access) order: Grafana's own pie legend sorts by value. A KEV chip reads **KEV ·
-ransomware** when CISA knows ransomware campaigns use the CVE.
+ransomware** when CISA knows ransomware campaigns use the CVE. KEV means known exploited: on CISA's KEV catalog or on
+ENISA's EUVD exploited list, which the exporter merges; "exploit data is old" in the verdict means the EPSS, KEV or
+EUVD feed is stale.
 
 - **Overview** (the landing tab, the daily check): the verdict follows the vulnerability alerts exactly (it reads
   `ALERTS`): red when a critical alert fires (a loaded KEV CVE or a loaded critical in a workload that can be reached

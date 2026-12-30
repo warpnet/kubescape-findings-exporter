@@ -103,9 +103,9 @@ prometheusRule:
 | Alert | Severity | Fires when |
 |-------|----------|------------|
 | `VulnerabilityRelevantCriticalExposed` | critical | a container loads a critical CVE and the workload can be reached from outside the cluster |
-| `VulnerabilityRelevantKEVExposed` | critical | a container loads a CVE on CISA's KEV list and the workload can be reached from outside the cluster |
+| `VulnerabilityRelevantKEVExposed` | critical | a container loads a CVE on CISA's KEV catalog or ENISA's exploited list and the workload can be reached from outside the cluster |
 | `VulnerabilityRelevantCriticalFixable` | warning | a container loads a critical CVE with a fixed version |
-| `VulnerabilityRelevantKEV` | warning | a container loads a CVE on CISA's KEV list |
+| `VulnerabilityRelevantKEV` | warning | a container loads a CVE on CISA's KEV catalog or ENISA's exploited list |
 | `VulnerabilityRelevantHighEPSS` | warning | a container loads a CVE with an EPSS of 10% or more |
 | `VulnerabilityRelevantCriticalUnfixed` | info | a container loads a critical CVE without a fix |
 | `PostureRegression` | warning | resources newly fail a critical or high control since yesterday |
@@ -139,8 +139,8 @@ All series have the value 1 (count them), except the timestamps and `kubescape_p
 | `kubescape_workload_finding` | running workload container, digest and loaded CVE (Deployments, StatefulSets, DaemonSets) | `namespace`, `workload`, `kind`, `container`, `digest`, `cve`, `severity`, `fixable`, `kev`, `exposed`, `epss_high`, `priority` |
 | `kubescape_cve_exporter_last_success_timestamp_seconds` | exporter | none |
 | `kubescape_cve_epss_score`, `kubescape_cve_epss_percentile` | vulnerability ID on the cluster with an EPSS score (value 0–1) | `cve` |
-| `kubescape_cve_kev` | vulnerability ID on the cluster on CISA's KEV list | `cve`, `ransomware` (`known`, `unknown`) |
-| `kubescape_cve_exporter_feed_last_success_timestamp_seconds` | feed | `feed` (`epss`, `kev`, `frameworks`, `sections`) |
+| `kubescape_cve_kev` | vulnerability ID on the cluster known to be exploited: on CISA's KEV catalog or ENISA's EUVD exploited list | `cve`, `ransomware` (`known`, `unknown`), `source` (`cisa`, `enisa`, `cisa,enisa`), `euvd` (the EUVD id, empty when unknown) |
+| `kubescape_cve_exporter_feed_last_success_timestamp_seconds` | feed | `feed` (`epss`, `kev`, `euvd`, `frameworks`, `sections`) |
 | `kubescape_workload_exposure_info` | exposed workload and entry point | `namespace`, `workload`, `kind`, `via`, `gateway`, `hostname`, `access` |
 | `kubescape_cve_exporter_feed_data_timestamp_seconds` | feed: when the publisher released the data (EPSS `score_date`, KEV `dateReleased`) | `feed` |
 | `kubescape_posture_control_resources` | namespace, control, status (value: number of resources) | `namespace`, `control`, `status` |
@@ -201,6 +201,11 @@ All series have the value 1 (count them), except the timestamps and `kubescape_p
   dashboard can score a framework including controls that have no resources on the cluster.
 - `kubescape_posture_framework_section` comes from regolibrary's `frameworks` JSON (`--sections-url`): only the CIS
   frameworks have sections, and a section holds all controls below it, at any depth.
+- Known exploited means on CISA's KEV catalog or on ENISA's EUVD list of exploited vulnerabilities; the exporter
+  merges the two feeds, and the `kev` label of `kubescape_workload_finding` uses the merged list. `source` says which
+  list names the CVE: `cisa` when it is in the CISA feed or the EUVD list attributes it to CISA, `enisa` when the
+  EUVD list has it as ENISA's own, `cisa,enisa` for both. With one feed switched off or not downloaded yet it says
+  what is known. `ransomware` is CISA's field: a CVE only ENISA lists is `unknown`.
 - EPSS and KEV are keyed by CVE ID. A GHSA or GO ID gets the scores of its CVE alias (Grype's related
   vulnerabilities); the feed series keep the ID of the other series, so they join on `cve`.
 
@@ -230,15 +235,17 @@ whole when the snapshot or one of those feeds changes.
 | `--cluster-page-size` | `500` (exposure and posture lists) |
 | `--gateway-access` | empty (`gateway=public\|restricted,...`: overrides `access` per `gateway` label value) |
 | `--listen` | `:8080` (`/metrics`, `/healthz`) |
-| `--feed-interval` | `24h` (after a failed download: retry within the hour) |
+| `--feed-interval` | `6h` (after a failed download: retry within the hour) |
 | `--epss-url` | `https://epss.empiricalsecurity.com/epss_scores-current.csv.gz` (empty: off) |
 | `--kev-url` | `https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json` (empty: off) |
+| `--euvd-url` | `https://euvdservices.enisa.europa.eu/api/kev/dump` (empty: off) |
 | `--frameworks-url` | `https://github.com/kubescape/regolibrary/releases/download/v2.0.39/FWName_CID_CName` (empty: all `unmapped`) |
 | `--sections-url` | `https://github.com/kubescape/regolibrary/releases/download/v2.0.39/frameworks` (empty: no section series) |
 
-The EPSS, KEV, frameworks and sections feeds are downloaded from the internet at start and every `--feed-interval`; a failed download keeps
-the previous data. A feed without its publication date (EPSS `score_date`, KEV `dateReleased`) counts as failed, so
-its age is always known. The frameworks CSV and sections JSON have no publication date, so no data timestamp; their shared version is
+The EPSS, KEV, EUVD, frameworks and sections feeds are downloaded from the internet at start and every
+`--feed-interval`; a failed download keeps the previous data. An EPSS or KEV file without its publication date
+(`score_date`, `dateReleased`) counts as failed, so its age is always known. The EUVD list, the frameworks CSV and the
+sections JSON have no publication date, so no data timestamp. The version of the frameworks and sections files is
 pinned in the URL (flag default and `chart/values.yaml`) and bumped by a Renovate regex manager from regolibrary's
 GitHub releases. The full EPSS file (about 400,000 CVEs) takes about 35 MB in memory; only the vulnerabilities on
 the cluster are exported.

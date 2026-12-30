@@ -57,6 +57,9 @@ func TestCollectorFeeds(t *testing.T) {
 		"CVE-1999-1": {0.9, 0.99}}, Date: time.Unix(1699990000, 0)}, time.Unix(1700000100, 0))
 	c.SetKEV(KEVFeed{Entries: map[string]string{"CVE-2026-9": "known", "CVE-1999-1": "unknown"},
 		Released: time.Unix(1699900000, 0)}, time.Unix(1700000200, 0))
+	// No publication date: a download time, no data time.
+	c.SetEUVD(EUVDFeed{Entries: map[string]EUVDEntry{"CVE-2026-1": {"EUVD-2026-1", false, true}}},
+		time.Unix(1700000300, 0))
 
 	want := `
 # HELP kubescape_cve_epss_score EPSS: probability that the CVE is exploited in the next 30 days (FIRST).
@@ -67,12 +70,14 @@ kubescape_cve_epss_score{cve="GHSA-aaaa-bbbb-cccc"} 0.25
 # TYPE kubescape_cve_epss_percentile gauge
 kubescape_cve_epss_percentile{cve="CVE-2026-1"} 0.95
 kubescape_cve_epss_percentile{cve="GHSA-aaaa-bbbb-cccc"} 0.9
-# HELP kubescape_cve_kev CVE on CISA's Known Exploited Vulnerabilities list.
+# HELP kubescape_cve_kev CVE known to be exploited in the wild: on CISA's KEV catalog or ENISA's EUVD exploited list.
 # TYPE kubescape_cve_kev gauge
-kubescape_cve_kev{cve="GHSA-aaaa-bbbb-cccc",ransomware="known"} 1
+kubescape_cve_kev{cve="CVE-2026-1",euvd="EUVD-2026-1",ransomware="unknown",source="enisa"} 1
+kubescape_cve_kev{cve="GHSA-aaaa-bbbb-cccc",euvd="",ransomware="known",source="cisa"} 1
 # HELP kubescape_cve_exporter_feed_last_success_timestamp_seconds Unix time of the last successful download of a feed.
 # TYPE kubescape_cve_exporter_feed_last_success_timestamp_seconds gauge
 kubescape_cve_exporter_feed_last_success_timestamp_seconds{feed="epss"} 1.7000001e+09
+kubescape_cve_exporter_feed_last_success_timestamp_seconds{feed="euvd"} 1.7000003e+09
 kubescape_cve_exporter_feed_last_success_timestamp_seconds{feed="kev"} 1.7000002e+09
 # HELP kubescape_cve_exporter_feed_data_timestamp_seconds Unix time the feed's data was published (EPSS score_date, KEV dateReleased).
 # TYPE kubescape_cve_exporter_feed_data_timestamp_seconds gauge
@@ -204,5 +209,50 @@ kubescape_workload_finding{container="nginx",cve="CVE-2024-1",digest="` + digest
 	if err := testutil.CollectAndCompare(c, strings.NewReader(finding("true", "3")),
 		"kubescape_workload_finding"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The two lists in either order, and a CVE only ENISA lists that a finding reaches through its GHSA alias.
+func TestCollectorMergesTheExploitedLists(t *testing.T) {
+	c := NewCollector()
+	c.Set(Snapshot{
+		ImageVulns: []ImageVuln{
+			{"img", digestA, "1", "CVE-2024-1", "high", "openssl", "3.0.1", "", "not-fixed"},
+			{"img", digestA, "1", "GHSA-x", "high", "net", "1.0", "", "not-fixed"},
+		},
+		Relevant: []RelevantVuln{
+			{"app", "web", "Deployment", "nginx", digestA, "CVE-2024-1", "openssl", "3.0.1"},
+			{"app", "web", "Deployment", "nginx", digestA, "GHSA-x", "net", "1.0"},
+		},
+		Aliases: map[string]string{"GHSA-x": "CVE-2024-2"},
+		Running: []RunningContainer{{"app", "nginx", digestA, false}},
+	}, time.Unix(1700000000, 0))
+	c.SetEUVD(EUVDFeed{Entries: map[string]EUVDEntry{
+		"CVE-2024-1": {"EUVD-2024-1", true, true}, "CVE-2024-2": {"EUVD-2024-2", false, true},
+	}}, time.Unix(1700000100, 0))
+
+	kev := func(ransomware string) string {
+		return `
+# HELP kubescape_cve_kev CVE known to be exploited in the wild: on CISA's KEV catalog or ENISA's EUVD exploited list.
+# TYPE kubescape_cve_kev gauge
+kubescape_cve_kev{cve="CVE-2024-1",euvd="EUVD-2024-1",ransomware="` + ransomware + `",source="cisa,enisa"} 1
+kubescape_cve_kev{cve="GHSA-x",euvd="EUVD-2024-2",ransomware="unknown",source="enisa"} 1
+`
+	}
+	if err := testutil.CollectAndCompare(c, strings.NewReader(kev("unknown")), "kubescape_cve_kev"); err != nil {
+		t.Fatal(err)
+	}
+	c.SetKEV(KEVFeed{Entries: map[string]string{"CVE-2024-1": "known"}, Released: time.Unix(1699900000, 0)},
+		time.Unix(1700000200, 0))
+	if err := testutil.CollectAndCompare(c, strings.NewReader(kev("known")), "kubescape_cve_kev"); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.findings) != 2 {
+		t.Fatalf("%d findings, want 2", len(c.findings))
+	}
+	for _, f := range c.findings {
+		if !f.KEV {
+			t.Errorf("%s: kev false, want true", f.CVE)
+		}
 	}
 }

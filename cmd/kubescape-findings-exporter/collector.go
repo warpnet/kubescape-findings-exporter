@@ -33,7 +33,8 @@ var (
 	epssPercentileDesc = prometheus.NewDesc("kubescape_cve_epss_percentile",
 		"EPSS percentile: share of all CVEs with a lower or equal score.", []string{"cve"}, nil)
 	kevDesc = prometheus.NewDesc("kubescape_cve_kev",
-		"CVE on CISA's Known Exploited Vulnerabilities list.", []string{"cve", "ransomware"}, nil)
+		"CVE known to be exploited in the wild: on CISA's KEV catalog or ENISA's EUVD exploited list.",
+		[]string{"cve", "ransomware", "source", "euvd"}, nil)
 	postureResourcesDesc = prometheus.NewDesc("kubescape_posture_control_resources",
 		"Resources with one status for one Kubescape control, per namespace.",
 		[]string{"namespace", "control", "status"}, nil)
@@ -57,16 +58,18 @@ var (
 		"Unix time the feed's data was published (EPSS score_date, KEV dateReleased).", []string{"feed"}, nil)
 )
 
-// Collector serves the last complete Snapshot and the last downloaded EPSS, KEV, frameworks and sections feeds. Scrapes never read the
-// storage API or the feeds.
+// Collector serves the last complete Snapshot and the last downloaded EPSS, KEV, EUVD, frameworks and sections feeds.
+// Scrapes never read the storage API or the feeds.
 type Collector struct {
 	mu          sync.RWMutex
 	snap        Snapshot
 	ids         map[string]string // vulnerability IDs in the snapshot → the ID to look up in the feeds
-	findings    []Finding         // rebuilt as a whole when the snapshot, KEV or EPSS changes
+	findings    []Finding         // rebuilt as a whole when the snapshot or the KEV, EUVD or EPSS feed changes
 	lastSuccess time.Time
 	epss        map[string]EPSS
 	kev         map[string]string
+	euvd        map[string]EUVDEntry
+	exploited   map[string]Exploited // kev and euvd merged; replaced as a whole when either changes
 	frameworks  FrameworksFeed
 	sections    SectionsFeed
 	feedAt      map[string]time.Time // last successful download per feed
@@ -110,6 +113,17 @@ func (c *Collector) SetKEV(f KEVFeed, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.kev, c.feedAt["kev"], c.dataAt["kev"] = f.Entries, at, f.Released
+	c.exploited = mergeExploited(c.kev, c.euvd)
+	c.rebuildFindings()
+}
+
+// SetEUVD replaces ENISA's exploited list; at is the time of the download. The list has no publication date, so no
+// data timestamp.
+func (c *Collector) SetEUVD(f EUVDFeed, at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.euvd, c.feedAt["euvd"] = f.Entries, at
+	c.exploited = mergeExploited(c.kev, c.euvd)
 	c.rebuildFindings()
 }
 
@@ -118,7 +132,7 @@ func (c *Collector) SetKEV(f KEVFeed, at time.Time) {
 // a new one, or of old feeds.
 // ponytail: the lock is held for one pass over the relevant series; build outside it and swap if scrapes ever wait.
 func (c *Collector) rebuildFindings() {
-	c.findings = BuildFindings(c.snap, c.kev, c.epss)
+	c.findings = BuildFindings(c.snap, c.exploited, c.epss)
 }
 
 // SetFrameworks replaces the control-to-framework mapping; at is the time of the download. The CSV has no
@@ -183,8 +197,8 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			gauge(epssScoreDesc, e.Score, id)
 			gauge(epssPercentileDesc, e.Percentile, id)
 		}
-		if ransomware, ok := c.kev[cve]; ok {
-			gauge(kevDesc, 1, id, ransomware)
+		if x, ok := c.exploited[cve]; ok {
+			gauge(kevDesc, 1, id, x.Ransomware, x.Source, x.EUVD)
 		}
 	}
 	p := c.snap.Posture

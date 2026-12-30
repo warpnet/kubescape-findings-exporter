@@ -31,12 +31,14 @@ func main() {
 		"comma-separated gateway=public|restricted overriding the derived access, for a firewall or cloud rule "+
 			"outside the cluster; gateway as in the gateway label (Gateway or Service namespace/name, ingress class)")
 	listen := flag.String("listen", ":8080", "address for /metrics and /healthz")
-	feedInterval := flag.Duration("feed-interval", 24*time.Hour,
-		"time between two downloads of the EPSS, KEV, frameworks and sections feeds")
+	feedInterval := flag.Duration("feed-interval", 6*time.Hour,
+		"time between two downloads of the EPSS, KEV, EUVD, frameworks and sections feeds")
 	epssURL := flag.String("epss-url", "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz",
 		"daily EPSS scores (gzipped CSV); empty disables EPSS")
 	kevURL := flag.String("kev-url", "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
 		"CISA Known Exploited Vulnerabilities catalog (JSON); empty disables KEV")
+	euvdURL := flag.String("euvd-url", "https://euvdservices.enisa.europa.eu/api/kev/dump",
+		"ENISA's EUVD exploited vulnerabilities list (JSON); empty disables it")
 	frameworksURL := flag.String("frameworks-url",
 		"https://github.com/kubescape/regolibrary/releases/download/v2.0.39/FWName_CID_CName",
 		"Kubescape regolibrary control-to-framework mapping (CSV); empty maps every control to unmapped")
@@ -128,6 +130,16 @@ func main() {
 			if err == nil {
 				collector.SetKEV(f, time.Now())
 				slog.Info("downloaded feed", "feed", "kev", "cves", len(f.Entries), "published", f.Released)
+			}
+			return err
+		})
+	}
+	if *euvdURL != "" {
+		go feedLoop(ctx, "euvd", *feedInterval, func(ctx context.Context) error {
+			f, err := fetchFeed(ctx, feedClient, *euvdURL, parseEUVD)
+			if err == nil {
+				collector.SetEUVD(f, time.Now())
+				slog.Info("downloaded feed", "feed", "euvd", "cves", len(f.Entries))
 			}
 			return err
 		})

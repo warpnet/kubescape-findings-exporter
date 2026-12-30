@@ -29,14 +29,19 @@ clusterPageSize: 500
 # does the same.
 gatewayAccess: {}
 
-# Exploit data for the CVEs on the cluster and the framework mapping, downloaded from the internet. An empty URL switches that feed off.
+# Exploit data for the CVEs on the cluster and the framework mapping, downloaded from the internet. An empty URL
+# switches that feed off.
 feeds:
-  # Time between two downloads. EPSS publishes once a day (around 13:30 UTC), KEV a few times a week.
-  interval: 24h
+  # Time between two downloads. The sources change at most daily (EPSS around 13:30 UTC, EUVD at 07:00 UTC, KEV a
+  # few times a week); six hours bounds how long a newly listed CVE takes to reach the priority and the alerts.
+  interval: 6h
   # FIRST's daily EPSS scores: probability of exploitation in the next 30 days, per CVE.
   epssURL: https://epss.empiricalsecurity.com/epss_scores-current.csv.gz
   # CISA's Known Exploited Vulnerabilities catalog: CVEs exploited in the wild.
   kevURL: https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+  # ENISA's EUVD list of exploited vulnerabilities: CISA's catalog plus CVEs only ENISA lists. A CVE on either list
+  # counts as known exploited.
+  euvdURL: https://euvdservices.enisa.europa.eu/api/kev/dump
   # Kubescape regolibrary's control-to-framework mapping (CIS, NSA, MITRE...). Pinned to a release; Renovate bumps
   # it. Empty maps every control to framework="unmapped".
   frameworksURL: https://github.com/kubescape/regolibrary/releases/download/v2.0.39/FWName_CID_CName

@@ -120,7 +120,9 @@ EXPECT = {
     ("Verdict", "prod", "all"): Spec(["Verdict"], [(Raw("#6E6E6E"),)]),
     # stage: alerts only pending (the first hour after a finding): grey, not green, and not "Data not current".
     ("Verdict", "stage", "relevant"): Spec(["Verdict"], [(Has(
-        "Pending: 1 workload", "after an hour", "1 exposed with a loaded critical", "1 with a high EPSS"),)]),
+        "Pending: 1 workload", "after an hour", "1 exposed with a loaded critical", "1 with a high EPSS",
+        # stage's EUVD feed is stale: the list of exploited CVEs may miss one.
+        "exploit data is old"),)]),
     ("Verdict", "stage", "relevant", (("__k", "notcurrent"),)): Spec(["Verdict"], [(Lacks("Data not current",
                                                                                               "No action needed"),)]),
     ("Verdict", "stage", "all"): Spec(["Verdict"], [(Raw("#6E6E6E"),)]),
