@@ -226,6 +226,43 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --sla-other=720h
+  - it: writes no findings log by default
+    template: deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --findings-log
+      - lengthEqual:
+          path: spec.template.spec.containers
+          count: 1
+  - it: writes the findings log when asked
+    template: deployment.yaml
+    set:
+      findingsLog.enabled: true
+      findingsLog.clusterName: prod
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --findings-log
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --cluster-name=prod
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --snapshot-interval=24h
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --resolve-after=1h
+      - lengthEqual:
+          path: spec.template.spec.containers
+          count: 1
+  - it: refuses a findings log without a cluster name
+    template: deployment.yaml
+    set:
+      findingsLog.enabled: true
+    asserts:
+      - failedTemplate:
+          errorMessage: findingsLog.clusterName is required when findingsLog.enabled is set
   - it: keeps no state by default
     templates:
       - deployment.yaml

@@ -81,6 +81,21 @@ persistence:
   # Empty uses the cluster's default storage class.
   storageClassName: ""
 
+# Writes the findings as JSON lines to the exporter's stdout, for a SOC or anyone who wants them outside Prometheus:
+# the cluster's log pipeline ships them. Every finding at start and every snapshotInterval, and each one that opens,
+# changes or resolves. See "Findings log" in the README. Enable persistence with it: without a volume a restart
+# loses the resolved events of what went away meanwhile.
+findingsLog:
+  enabled: false
+  # Name of this cluster in every line (orchestrator.cluster.name). Required when enabled: the metrics get their
+  # cluster label from Prometheus, the log has nothing to get it from.
+  clusterName: ""
+  # Time between two lists of every finding.
+  snapshotInterval: 24h
+  # How long a finding must be gone before it is reported as resolved. After a rollout a finding is absent until
+  # Kubescape knows what the new image loads; that is not a fix.
+  resolveAfter: 1h
+
 # ponytail: first guess, correct from the measured usage after a week. No CPU limit on purpose.
 resources:
   requests:

@@ -200,6 +200,13 @@ func (c *Collector) SetEUVD(f EUVDFeed, at time.Time) {
 	c.rebuildFindings()
 }
 
+// Records returns the findings as the findings log reports them, from the same snapshot, feeds and dates as the series.
+func (c *Collector) Records() []Record {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return BuildRecords(c.findings, c.snap, c.exploited, c.epss, c.dates.Published)
+}
+
 // rebuildFindings replaces the findings from the snapshot, the feeds and the dates as they are now. The caller holds
 // the write lock: the set changes as a whole with either input, so a scrape never sees the findings of an old snapshot
 // next to a new one, or of old feeds.
