@@ -2,7 +2,10 @@ package main
 
 import (
 	"cmp"
+	"maps"
+	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -52,6 +55,13 @@ var (
 		[]string{"framework", "section", "section_name", "control"}, nil)
 	postureLastScanDesc = prometheus.NewDesc("kubescape_posture_last_scan_timestamp_seconds",
 		"Unix time of the newest Kubescape configuration scan report.", nil, nil)
+	publishedDesc = prometheus.NewDesc("kubescape_cve_published_timestamp_seconds",
+		"Unix time the CVE was published, from its CVE Record.", []string{"cve"}, nil)
+	fixSeenDesc = prometheus.NewDesc("kubescape_cve_fix_seen_timestamp_seconds",
+		"Unix time this exporter first saw a fix for the CVE; not the day the fix was released.", []string{"cve"}, nil)
+	dueDesc = prometheus.NewDesc("kubescape_workload_finding_due_timestamp_seconds",
+		"Unix time a finding should be gone by, the earliest SLA term that applies; sla names the term.",
+		[]string{"namespace", "workload", "kind", "container", "digest", "cve", "sla"}, nil)
 	feedSuccessDesc = prometheus.NewDesc("kubescape_cve_exporter_feed_last_success_timestamp_seconds",
 		"Unix time of the last successful download of a feed.", []string{"feed"}, nil)
 	feedDataDesc = prometheus.NewDesc("kubescape_cve_exporter_feed_data_timestamp_seconds",
@@ -64,20 +74,35 @@ type Collector struct {
 	mu          sync.RWMutex
 	snap        Snapshot
 	ids         map[string]string // vulnerability IDs in the snapshot → the ID to look up in the feeds
-	findings    []Finding         // rebuilt as a whole when the snapshot or the KEV, EUVD or EPSS feed changes
+	findings    []Finding         // rebuilt as a whole when the snapshot, a feed it reads or a date changes
 	lastSuccess time.Time
 	epss        map[string]EPSS
-	kev         map[string]string
+	kev         map[string]KEVEntry
 	euvd        map[string]EUVDEntry
 	exploited   map[string]Exploited // kev and euvd merged; replaced as a whole when either changes
 	frameworks  FrameworksFeed
 	sections    SectionsFeed
 	feedAt      map[string]time.Time // last successful download per feed
 	dataAt      map[string]time.Time // publication time of the downloaded data per feed
+	sla         SLA
+	// dates is keyed by the ID the feeds use (the CVE of an alias). Unlike everything above it only grows: a date is
+	// looked up or noted once and stays true.
+	dates         Dates
+	datesChanged  bool // since TakeDates
+	rememberFixes bool
 }
 
-func NewCollector() *Collector {
-	return &Collector{feedAt: map[string]time.Time{}, dataAt: map[string]time.Time{}}
+// NewCollector starts from the dates of the cache, if any. rememberFixes says there is a cache to keep the fix-seen
+// dates in: without one a restart would set every clock to now, so they are then not kept at all.
+func NewCollector(sla SLA, d Dates, rememberFixes bool) *Collector {
+	if d.Published == nil {
+		d.Published = map[string]time.Time{}
+	}
+	if d.FixSeen == nil {
+		d.FixSeen = map[string]time.Time{}
+	}
+	return &Collector{feedAt: map[string]time.Time{}, dataAt: map[string]time.Time{}, sla: sla, dates: d,
+		rememberFixes: rememberFixes}
 }
 
 // Set replaces the served snapshot; at is the time of the list it was built from.
@@ -97,7 +122,55 @@ func (c *Collector) Set(s Snapshot, at time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.snap, c.ids, c.lastSuccess = s, ids, at
+	if c.rememberFixes {
+		for _, v := range s.ImageVulns {
+			if _, seen := c.dates.FixSeen[ids[v.CVE]]; v.FixState == "fixed" && !seen {
+				c.dates.FixSeen[ids[v.CVE]], c.datesChanged = at, true
+			}
+		}
+	}
 	c.rebuildFindings()
+}
+
+// MissingPublished returns the CVE IDs on the cluster without a publication date, sorted. Only CVE IDs: a GHSA or GO
+// ID without a CVE alias has no CVE Record.
+func (c *Collector) MissingPublished() []string {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	missing := map[string]bool{}
+	for _, cve := range c.ids {
+		if _, ok := c.dates.Published[cve]; !ok && strings.HasPrefix(cve, "CVE-") {
+			missing[cve] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(missing))
+}
+
+// AddPublished adds publication dates. sourceOK says the source answered every lookup of the round, which counts as a
+// successful download of the "cve" feed; at is the time of the round.
+func (c *Collector) AddPublished(found map[string]time.Time, sourceOK bool, at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if sourceOK {
+		c.feedAt["cve"] = at
+	}
+	if len(found) == 0 {
+		return
+	}
+	maps.Copy(c.dates.Published, found)
+	c.datesChanged = true
+	c.rebuildFindings()
+}
+
+// TakeDates returns a copy of the dates when they changed since the last call, for the cache.
+func (c *Collector) TakeDates() (Dates, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.datesChanged {
+		return Dates{}, false
+	}
+	c.datesChanged = false
+	return Dates{Published: maps.Clone(c.dates.Published), FixSeen: maps.Clone(c.dates.FixSeen)}, true
 }
 
 // SetEPSS replaces the EPSS scores; at is the time of the download.
@@ -127,12 +200,12 @@ func (c *Collector) SetEUVD(f EUVDFeed, at time.Time) {
 	c.rebuildFindings()
 }
 
-// rebuildFindings replaces the findings from the snapshot and the feeds as they are now. The caller holds the write
-// lock: the set changes as a whole with either input, so a scrape never sees the findings of an old snapshot next to
-// a new one, or of old feeds.
+// rebuildFindings replaces the findings from the snapshot, the feeds and the dates as they are now. The caller holds
+// the write lock: the set changes as a whole with either input, so a scrape never sees the findings of an old snapshot
+// next to a new one, or of old feeds.
 // ponytail: the lock is held for one pass over the relevant series; build outside it and swap if scrapes ever wait.
 func (c *Collector) rebuildFindings() {
-	c.findings = BuildFindings(c.snap, c.exploited, c.epss)
+	c.findings = BuildFindings(c.snap, c.exploited, c.epss, c.dates.Published, c.sla)
 }
 
 // SetFrameworks replaces the control-to-framework mapping; at is the time of the download. The CSV has no
@@ -152,8 +225,8 @@ func (c *Collector) SetSections(f SectionsFeed, at time.Time) {
 
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{imageInfoDesc, imageVulnDesc, relevantDesc, findingDesc, exposureDesc, lastSuccessDesc,
-		epssScoreDesc, epssPercentileDesc, kevDesc, feedSuccessDesc, feedDataDesc, postureResourcesDesc,
-		postureFailedDesc, postureInfoDesc, postureFrameworkDesc, postureSectionDesc, postureLastScanDesc} {
+		epssScoreDesc, epssPercentileDesc, kevDesc, publishedDesc, fixSeenDesc, dueDesc, feedSuccessDesc, feedDataDesc,
+		postureResourcesDesc, postureFailedDesc, postureInfoDesc, postureFrameworkDesc, postureSectionDesc, postureLastScanDesc} {
 		ch <- d
 	}
 }
@@ -187,6 +260,9 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		gauge(findingDesc, 1, f.Namespace, f.Workload, f.Kind, f.Container, f.Digest, f.CVE, f.Severity,
 			strconv.FormatBool(f.Fixable), strconv.FormatBool(f.KEV), strconv.FormatBool(f.Exposed),
 			strconv.FormatBool(f.EPSSHigh), strconv.Itoa(f.Priority))
+		if !f.Due.IsZero() {
+			gauge(dueDesc, float64(f.Due.Unix()), f.Namespace, f.Workload, f.Kind, f.Container, f.Digest, f.CVE, f.SLA)
+		}
 	}
 	for _, e := range c.snap.Exposures {
 		gauge(exposureDesc, 1, e.Namespace, e.Workload, e.Kind, e.Via, e.Gateway, e.Hostname, e.Access)
@@ -199,6 +275,13 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		}
 		if x, ok := c.exploited[cve]; ok {
 			gauge(kevDesc, 1, id, x.Ransomware, x.Source, x.EUVD)
+		}
+		// The dates fill in as the lookups finish: a CVE without a series is not known yet, not undated.
+		if t, ok := c.dates.Published[cve]; ok {
+			gauge(publishedDesc, float64(t.Unix()), id)
+		}
+		if t, ok := c.dates.FixSeen[cve]; ok {
+			gauge(fixSeenDesc, float64(t.Unix()), id)
 		}
 	}
 	p := c.snap.Posture

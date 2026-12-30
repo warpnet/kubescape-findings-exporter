@@ -1,6 +1,9 @@
 package main
 
-import "cmp"
+import (
+	"cmp"
+	"time"
+)
 
 // epssHigh is the EPSS score from which a CVE counts as likely to be exploited: the threshold of the
 // VulnerabilityRelevantHighEPSS alert, which selects on the epss_high label.
@@ -12,6 +15,40 @@ type Finding struct {
 	Namespace, Workload, Kind, Container, Digest, CVE, Severity string
 	Fixable, KEV, Exposed, EPSSHigh                             bool
 	Priority                                                    int
+	// Due is when the finding should be gone by and SLA the term that set it; zero and empty when no term applies or
+	// the date a term counts from is not known.
+	Due time.Time
+	SLA string
+}
+
+// SLA is how long a finding may stay open, per term; zero switches a term off. Every organisation has its own terms,
+// so all are off unless set.
+type SLA struct{ Exploited, Critical, High, Other time.Duration }
+
+// deadline is when a finding should be gone by, and the term that says so. The severity terms count from the day the
+// CVE was published, the exploited term from the day a catalog listed it: 48 hours after publication would be over
+// before most CVEs are listed. The earliest of the two wins, so a CVE that is already overdue does not get new time
+// when it is listed. A zero time means no deadline: unknown is not overdue.
+func deadline(severity string, published, listed time.Time, sla SLA) (time.Time, string) {
+	term, name := sla.Other, "other"
+	switch severity {
+	case "critical":
+		term, name = sla.Critical, "critical"
+	case "high":
+		term, name = sla.High, "high"
+	}
+	var due time.Time
+	if term > 0 && !published.IsZero() {
+		due = published.Add(term)
+	} else {
+		name = ""
+	}
+	if sla.Exploited > 0 && !listed.IsZero() {
+		if d := listed.Add(sla.Exploited); due.IsZero() || d.Before(due) {
+			due, name = d, "exploited"
+		}
+	}
+	return due, name
 }
 
 // priority is the first tier that matches, in the order the dashboard sorts by. It is for sorting only: the alerts
@@ -39,8 +76,9 @@ func priority(f Finding) int {
 // so each run would read as a new and then a resolved workload.
 var findingKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true}
 
-// BuildFindings joins the snapshot with the KEV and EPSS feeds; either feed may be nil. Sorted.
-func BuildFindings(s Snapshot, exploited map[string]Exploited, epss map[string]EPSS) []Finding {
+// BuildFindings joins the snapshot with the KEV and EPSS feeds and the publication dates; each may be nil. Sorted.
+func BuildFindings(s Snapshot, exploited map[string]Exploited, epss map[string]EPSS, published map[string]time.Time,
+	sla SLA) []Finding {
 	type running struct{ namespace, container, digest string }
 	runs := map[running]bool{}
 	for _, r := range s.Running {
@@ -92,6 +130,9 @@ func BuildFindings(s Snapshot, exploited map[string]Exploited, epss map[string]E
 	out := make([]Finding, 0, len(found))
 	for _, f := range found {
 		f.Priority = priority(*f)
+		// After the loop above: the term depends on the severity, which the last package may have raised.
+		cve := cmp.Or(s.Aliases[f.CVE], f.CVE)
+		f.Due, f.SLA = deadline(f.Severity, published[cve], exploited[cve].Added, sla)
 		out = append(out, *f)
 	}
 	sortBy(out, func(f Finding) []string {

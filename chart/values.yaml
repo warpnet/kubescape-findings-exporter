@@ -42,12 +42,44 @@ feeds:
   # ENISA's EUVD list of exploited vulnerabilities: CISA's catalog plus CVEs only ENISA lists. A CVE on either list
   # counts as known exploited.
   euvdURL: https://euvdservices.enisa.europa.eu/api/kev/dump
+  # Prefix of a CVE Record at cve.org. The exporter asks it once per CVE on the cluster for the publication date, at
+  # most two requests a second; persistence below keeps the answers across restarts. Empty switches the lookups and
+  # kubescape_cve_published_timestamp_seconds off, and with them the severity terms of the SLA.
+  cveURL: https://cveawg.mitre.org/api/cve/
   # Kubescape regolibrary's control-to-framework mapping (CIS, NSA, MITRE...). Pinned to a release; Renovate bumps
   # it. Empty maps every control to framework="unmapped".
   frameworksURL: https://github.com/kubescape/regolibrary/releases/download/v2.0.39/FWName_CID_CName
   # The same release's frameworks JSON: the CIS sections (Control Plane, Worker Nodes...) and their controls.
   # Empty disables the section series.
   sectionsURL: https://github.com/kubescape/regolibrary/releases/download/v2.0.39/frameworks
+
+# Remediation SLA: how long a loaded CVE in a running workload may stay open. Off by default, because every
+# organisation has its own terms; 0 switches a term off. With a term set, every finding gets a deadline
+# (kubescape_workload_finding_due_timestamp_seconds) and the VulnerabilityRelevantOverdue alert fires when it passes.
+# The severity terms count from the day the CVE was published, the exploited term from the day CISA or ENISA listed it
+# as exploited; a finding gets the earliest deadline that applies. The unit is hours: 168h is 7 days.
+#
+# Example: an exploited CVE gone within 48 hours, critical within 7 days, high within 14, the rest within 30.
+#   sla:
+#     exploited: 48h
+#     critical: 168h
+#     high: 336h
+#     other: 720h
+sla:
+  exploited: 0
+  critical: 0
+  high: 0
+  other: 0
+
+# Keeps the dates per CVE on a volume. For the publication dates it is a cache: without it the exporter looks them
+# up again after every restart, which takes minutes and resolves the overdue alert meanwhile. For
+# kubescape_cve_fix_seen_timestamp_seconds it is the only copy: that series exists only with this enabled, and losing
+# the volume restarts its clocks.
+persistence:
+  enabled: false
+  size: 100Mi
+  # Empty uses the cluster's default storage class.
+  storageClassName: ""
 
 # ponytail: first guess, correct from the measured usage after a week. No CPU limit on purpose.
 resources:

@@ -22,7 +22,7 @@ var (
 func TestDashboardsQueryKnownSeries(t *testing.T) {
 	known := map[string]bool{}
 	descs := make(chan *prometheus.Desc, 100)
-	NewCollector().Describe(descs)
+	NewCollector(SLA{}, Dates{}, false).Describe(descs)
 	close(descs)
 	for d := range descs {
 		known[descNameRE.FindStringSubmatch(d.String())[1]] = true

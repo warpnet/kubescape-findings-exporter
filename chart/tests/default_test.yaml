@@ -2,6 +2,7 @@ suite: default values
 templates:
   - clusterrole.yaml
   - deployment.yaml
+  - pvc.yaml
   - role.yaml
   - servicemonitor.yaml
   - prometheusrule.yaml
@@ -105,8 +106,13 @@ tests:
             - --epss-url=https://epss.empiricalsecurity.com/epss_scores-current.csv.gz
             - --kev-url=https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
             - --euvd-url=https://euvdservices.enisa.europa.eu/api/kev/dump
+            - --cve-url=https://cveawg.mitre.org/api/cve/
             - --frameworks-url=https://github.com/kubescape/regolibrary/releases/download/v2.0.39/FWName_CID_CName
             - --sections-url=https://github.com/kubescape/regolibrary/releases/download/v2.0.39/frameworks
+            - --sla-exploited=0
+            - --sla-critical=0
+            - --sla-high=0
+            - --sla-other=0
   - it: passes the access per gateway, sorted
     template: deployment.yaml
     set:
@@ -191,6 +197,106 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --euvd-url=
+  - it: can switch the CVE lookups off with an empty URL
+    template: deployment.yaml
+    set:
+      feeds.cveURL: ""
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --cve-url=
+  - it: sets the SLA terms
+    template: deployment.yaml
+    set:
+      sla:
+        exploited: 48h
+        critical: 168h
+        high: 336h
+        other: 720h
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --sla-exploited=48h
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --sla-critical=168h
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --sla-high=336h
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --sla-other=720h
+  - it: keeps no state by default
+    templates:
+      - deployment.yaml
+      - pvc.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+        template: pvc.yaml
+      - notExists:
+          path: spec.template.spec.volumes
+        template: deployment.yaml
+      - notExists:
+          path: spec.template.spec.securityContext.fsGroup
+        template: deployment.yaml
+  - it: keeps the dates per CVE on a volume when asked
+    templates:
+      - deployment.yaml
+      - pvc.yaml
+    set:
+      persistence.enabled: true
+      persistence.storageClassName: fast
+    asserts:
+      - equal:
+          path: spec
+          value:
+            accessModes: [ReadWriteOnce]
+            storageClassName: fast
+            resources:
+              requests:
+                storage: 100Mi
+        template: pvc.yaml
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --cache-dir=/cache
+        template: deployment.yaml
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts
+          value:
+            - name: cache
+              mountPath: /cache
+        template: deployment.yaml
+      - equal:
+          path: spec.template.spec.volumes
+          value:
+            - name: cache
+              persistentVolumeClaim:
+                claimName: kubescape-findings-exporter
+        template: deployment.yaml
+      # The image's user owns nothing on a fresh volume.
+      - equal:
+          path: spec.template.spec.securityContext.fsGroup
+          value: 65532
+        template: deployment.yaml
+  - it: uses the default storage class unless one is named
+    template: pvc.yaml
+    set:
+      persistence.enabled: true
+    asserts:
+      - notExists:
+          path: spec.storageClassName
+  - it: alerts on findings past their SLA deadline
+    template: prometheusrule.yaml
+    set:
+      prometheusRule.enabled: true
+    asserts:
+      - matchRegex:
+          path: spec.groups[1].rules[6].alert
+          pattern: ^VulnerabilityRelevantOverdue$
+      - matchRegex:
+          path: spec.groups[1].rules[6].expr
+          pattern: kubescape_workload_finding_due_timestamp_seconds
   - it: can switch the framework mapping off with an empty URL
     template: deployment.yaml
     set:

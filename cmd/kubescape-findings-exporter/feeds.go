@@ -27,44 +27,72 @@ type EPSSFeed struct {
 	Date   time.Time
 }
 
-// KEVFeed is CISA's Known Exploited Vulnerabilities catalog: CVE ID → known ransomware use ("known" or "unknown");
-// Released is the catalog's dateReleased.
+// KEVEntry is one CVE on CISA's catalog: its known ransomware use ("known" or "unknown") and the day CISA added it,
+// zero when that date does not parse.
+type KEVEntry struct {
+	Ransomware string
+	Added      time.Time
+}
+
+// KEVFeed is CISA's Known Exploited Vulnerabilities catalog, keyed by CVE ID; Released is the catalog's dateReleased.
 type KEVFeed struct {
-	Entries  map[string]string
+	Entries  map[string]KEVEntry
 	Released time.Time
 }
 
 // EUVDEntry is one CVE on ENISA's EUVD list of exploited vulnerabilities. ID is the EUVD id, empty when the list has
-// none. CISA and ENISA say which catalog names the CVE according to the list's sources.
+// none. CISA and ENISA say which catalog names the CVE according to the list's sources. Added is the list's dateAdded,
+// zero when it does not parse.
 type EUVDEntry struct {
 	ID          string
 	CISA, ENISA bool
+	Added       time.Time
 }
 
 // EUVDFeed is ENISA's list of exploited vulnerabilities, keyed by CVE ID. It has no publication date.
 type EUVDFeed struct{ Entries map[string]EUVDEntry }
 
 // Exploited is one CVE known to be exploited in the wild, merged from the CISA and the EUVD feed. Source is "cisa",
-// "enisa" or "cisa,enisa"; Ransomware is CISA's field, "unknown" for a CVE the CISA feed does not hold.
-type Exploited struct{ Source, EUVD, Ransomware string }
+// "enisa" or "cisa,enisa"; Ransomware is CISA's field, "unknown" for a CVE the CISA feed does not hold. Added is the
+// earliest day either list named the CVE (the two differ for some CVEs), zero when neither date is known: the
+// exploited SLA term counts from it.
+type Exploited struct {
+	Source, EUVD, Ransomware string
+	Added                    time.Time
+}
+
+// earliest returns the earlier of two times, ignoring a zero one.
+func earliest(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
+}
+
+// listedOn parses a list's dateAdded (a day); an unreadable date is no reason to drop the entry.
+func listedOn(s string) time.Time {
+	t, _ := time.Parse(time.DateOnly, s)
+	return t
+}
 
 // mergeExploited joins the two lists; either may be nil (the feed is off or not downloaded yet), and the result then
 // says what is known. Neither list contains the other: EUVD marks CVEs as CISA's that CISA's file does not hold
 // (3 on 2026-12-30), so a CVE counts as CISA's when either feed says so.
-func mergeExploited(kev map[string]string, euvd map[string]EUVDEntry) map[string]Exploited {
+func mergeExploited(kev map[string]KEVEntry, euvd map[string]EUVDEntry) map[string]Exploited {
 	out := make(map[string]Exploited, max(len(kev), len(euvd)))
 	for cve, e := range euvd {
+		k, ok := kev[cve]
 		source := "cisa"
-		if _, ok := kev[cve]; e.ENISA && (e.CISA || ok) {
+		if e.ENISA && (e.CISA || ok) {
 			source = "cisa,enisa"
 		} else if e.ENISA {
 			source = "enisa"
 		}
-		out[cve] = Exploited{source, e.ID, cmp.Or(kev[cve], "unknown")}
+		out[cve] = Exploited{source, e.ID, cmp.Or(k.Ransomware, "unknown"), earliest(k.Added, e.Added)}
 	}
-	for cve, ransomware := range kev {
+	for cve, k := range kev {
 		if _, ok := out[cve]; !ok {
-			out[cve] = Exploited{"cisa", "", ransomware}
+			out[cve] = Exploited{"cisa", "", k.Ransomware, k.Added}
 		}
 	}
 	return out
@@ -248,18 +276,19 @@ func parseKEV(r io.Reader) (KEVFeed, error) {
 		Vulnerabilities []struct {
 			CVEID      string `json:"cveID"`
 			Ransomware string `json:"knownRansomwareCampaignUse"`
+			DateAdded  string `json:"dateAdded"`
 		} `json:"vulnerabilities"`
 	}
 	if err := json.NewDecoder(r).Decode(&doc); err != nil {
 		return KEVFeed{}, fmt.Errorf("kev: %w", err)
 	}
-	m := map[string]string{}
+	m := map[string]KEVEntry{}
 	for _, v := range doc.Vulnerabilities {
 		ransomware := strings.ToLower(v.Ransomware)
 		if ransomware != "known" {
 			ransomware = "unknown"
 		}
-		m[v.CVEID] = ransomware
+		m[v.CVEID] = KEVEntry{ransomware, listedOn(v.DateAdded)}
 	}
 	if len(m) == 0 {
 		return KEVFeed{}, errors.New("kev: no vulnerabilities")
@@ -273,9 +302,10 @@ func parseKEV(r io.Reader) (KEVFeed, error) {
 // parseEUVD reads ENISA's EUVD list of exploited vulnerabilities: a JSON array.
 func parseEUVD(r io.Reader) (EUVDFeed, error) {
 	var doc []struct {
-		CVEID   string   `json:"cveId"`
-		EUVDID  string   `json:"euvdId"`
-		Sources []string `json:"sources"`
+		CVEID     string   `json:"cveId"`
+		EUVDID    string   `json:"euvdId"`
+		Sources   []string `json:"sources"`
+		DateAdded string   `json:"dateAdded"`
 	}
 	if err := json.NewDecoder(r).Decode(&doc); err != nil {
 		return EUVDFeed{}, fmt.Errorf("euvd: %w", err)
@@ -288,7 +318,7 @@ func parseEUVD(r io.Reader) (EUVDFeed, error) {
 		cisa := slices.Contains(v.Sources, "cisa_kev")
 		// Any other source, also one ENISA adds later, is ENISA's own listing: an entry without a source we know
 		// is still on the list, and no source at all would hide that it is exploited.
-		m[v.CVEID] = EUVDEntry{v.EUVDID, cisa, !cisa || len(v.Sources) > 1}
+		m[v.CVEID] = EUVDEntry{v.EUVDID, cisa, !cisa || len(v.Sources) > 1, listedOn(v.DateAdded)}
 	}
 	if len(m) == 0 {
 		return EUVDFeed{}, errors.New("euvd: no vulnerabilities")

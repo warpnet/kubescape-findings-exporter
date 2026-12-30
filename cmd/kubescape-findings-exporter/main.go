@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -45,6 +46,21 @@ func main() {
 	sectionsURL := flag.String("sections-url",
 		"https://github.com/kubescape/regolibrary/releases/download/v2.0.39/frameworks",
 		"Kubescape regolibrary frameworks (JSON) for the CIS sections; empty disables them")
+	cveURL := flag.String("cve-url", "https://cveawg.mitre.org/api/cve/",
+		"prefix of the CVE Record of one CVE (JSON), asked once per CVE on the cluster for its publication date; "+
+			"empty disables the lookups")
+	cacheDir := flag.String("cache-dir", "",
+		"directory on a persistent volume for the dates per CVE: the publication dates, to not ask for them again "+
+			"after a restart, and when a fix was first seen, which is only kept with this set")
+	var sla SLA
+	flag.DurationVar(&sla.Exploited, "sla-exploited", 0,
+		"SLA: time to remove a CVE after it was listed as exploited (CISA KEV, ENISA EUVD), e.g. 48h; 0 disables")
+	flag.DurationVar(&sla.Critical, "sla-critical", 0,
+		"SLA: time to remove a critical CVE after it was published, e.g. 168h; 0 disables")
+	flag.DurationVar(&sla.High, "sla-high", 0,
+		"SLA: time to remove a high CVE after it was published, e.g. 336h; 0 disables")
+	flag.DurationVar(&sla.Other, "sla-other", 0,
+		"SLA: time to remove any other CVE after it was published, e.g. 720h; 0 disables")
 	flag.Parse()
 
 	if _, ok := severityRanks[*minSeverity]; !ok {
@@ -76,7 +92,24 @@ func main() {
 		os.Exit(1)
 	}
 
-	collector := NewCollector()
+	var dates Dates
+	if *cacheDir != "" {
+		// A broken cache costs the lookups again and restarts the fix clocks; it must not keep the exporter down.
+		if dates, err = loadDates(*cacheDir); err != nil {
+			slog.Warn("read the date cache, starting without it", "err", err)
+		}
+	}
+	collector := NewCollector(sla, dates, *cacheDir != "")
+	persist := func() {
+		if *cacheDir == "" {
+			return
+		}
+		if d, changed := collector.TakeDates(); changed {
+			if err := saveDates(*cacheDir, d); err != nil {
+				slog.Error("write the date cache", "err", err)
+			}
+		}
+	}
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(collector, collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}))
 
@@ -103,6 +136,7 @@ func main() {
 				slog.Info("listed manifests", "images", len(s.Images), "image_vulnerabilities", len(s.ImageVulns),
 					"relevant", len(s.Relevant), "exposures", len(s.Exposures),
 					"posture_failed", len(s.Posture.Failed), "posture_controls", len(s.Posture.Severity))
+				persist()
 			}
 			select {
 			case <-ctx.Done():
@@ -143,6 +177,41 @@ func main() {
 			}
 			return err
 		})
+	}
+
+	if *cveURL != "" {
+		go func() {
+			// When an ID got no date: asked again after a feed interval, not every minute.
+			asked := map[string]time.Time{}
+			for {
+				ids := slices.DeleteFunc(collector.MissingPublished(), func(id string) bool {
+					return time.Since(asked[id]) < *feedInterval
+				})
+				// One every 500 ms: a cluster's few thousand CVEs take minutes, once, and it stays far below the
+				// source's limit.
+				found, failed, err := lookupRound(ctx, ids, 500*time.Millisecond,
+					func(ctx context.Context, id string) (time.Time, error) {
+						return fetchPublished(ctx, feedClient, *cveURL+id)
+					})
+				collector.AddPublished(found, err == nil, time.Now())
+				for _, id := range failed {
+					asked[id] = time.Now()
+				}
+				persist()
+				if err != nil {
+					slog.Error("look up CVE publication dates, trying again later", "err", err)
+				}
+				if len(ids) > 0 {
+					slog.Info("looked up CVE publication dates", "found", len(found), "without_date", len(failed),
+						"asked", len(ids))
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(time.Minute):
+				}
+			}
+		}()
 	}
 
 	if *frameworksURL != "" {

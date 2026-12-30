@@ -11,7 +11,7 @@ import (
 )
 
 func TestRefreshSetsSnapshot(t *testing.T) {
-	c := NewCollector()
+	c := NewCollector(SLA{}, Dates{}, false)
 	list := func(context.Context) ([]Manifest, error) {
 		return []Manifest{mf(false, digestA, "app:1", nil, match("CVE-2024-1", "High", "openssl", "3.0.1", "fixed", "3.0.2"))}, nil
 	}
@@ -40,7 +40,7 @@ func TestRefreshSkipsReplicaSetsWithoutPods(t *testing.T) {
 		return []Manifest{instance("5d8", "CVE-2026-1"), instance("6f6", "CVE-2026-2")}, nil
 	}
 	cl := cluster(t, `,"x": []`)
-	snap, err := refresh(context.Background(), NewCollector(), list,
+	snap, err := refresh(context.Background(), NewCollector(SLA{}, Dates{}, false), list,
 		func(context.Context) (Cluster, error) { return cl, nil }, noSummaries, "medium", time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -54,7 +54,7 @@ func TestRefreshSkipsReplicaSetsWithoutPods(t *testing.T) {
 // A storage request that never answers must not stop the exporter: the list gets the timeout, and the previous
 // snapshot and its timestamp stay.
 func TestRefreshTimesOutAndKeepsPreviousSnapshot(t *testing.T) {
-	c := NewCollector()
+	c := NewCollector(SLA{}, Dates{}, false)
 	before := time.Unix(1700000000, 0)
 	c.Set(Snapshot{Images: []ImageInfo{{"app", digestA, "1"}}}, before)
 
@@ -81,7 +81,7 @@ func TestRefreshTimesOutAndKeepsPreviousSnapshot(t *testing.T) {
 // The exposure list fails (missing RBAC, for example): the CVE series and the timestamp stay as they were, so the
 // exporter-failing alert fires instead of the exposure alert silently going quiet.
 func TestRefreshClusterListFailsKeepsPreviousSnapshot(t *testing.T) {
-	c := NewCollector()
+	c := NewCollector(SLA{}, Dates{}, false)
 	before := time.Unix(1700000000, 0)
 	c.Set(Snapshot{Images: []ImageInfo{{"app", digestA, "1"}}}, before)
 	list := func(context.Context) ([]Manifest, error) { return nil, nil }
@@ -99,7 +99,7 @@ func TestRefreshClusterListFailsKeepsPreviousSnapshot(t *testing.T) {
 func noSummaries(context.Context) ([]Summary, error) { return nil, nil }
 
 func TestRefreshSetsPosture(t *testing.T) {
-	c := NewCollector()
+	c := NewCollector(SLA{}, Dates{}, false)
 	list := func(context.Context) ([]Manifest, error) { return nil, nil }
 	noCluster := func(context.Context) (Cluster, error) { return Cluster{}, nil }
 	summaries := func(context.Context) ([]Summary, error) {
@@ -116,7 +116,7 @@ func TestRefreshSetsPosture(t *testing.T) {
 
 // The summary list fails (missing RBAC, for example): every series and the timestamp stay as they were.
 func TestRefreshSummaryError(t *testing.T) {
-	c := NewCollector()
+	c := NewCollector(SLA{}, Dates{}, false)
 	before := time.Unix(1700000000, 0)
 	c.Set(Snapshot{Images: []ImageInfo{{"app", digestA, "1"}},
 		Posture: Posture{Counts: []ControlCount{{"app", "C-0013", "failed", 1}}}}, before)
@@ -136,7 +136,7 @@ func TestRefreshSummaryError(t *testing.T) {
 }
 
 func TestRefreshSetsRunning(t *testing.T) {
-	c := NewCollector()
+	c := NewCollector(SLA{}, Dates{}, false)
 	list := func(context.Context) ([]Manifest, error) { return nil, nil }
 	cluster := func(context.Context) (Cluster, error) {
 		return Cluster{Running: []RunningContainer{{"app", "nginx", digestA, false}}}, nil

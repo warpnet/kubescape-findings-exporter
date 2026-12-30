@@ -130,14 +130,18 @@ EXPECT = {
     ("Verdict", "stage", "relevant", (("namespace", "litellm"),)): Spec(["Verdict"], [(Has("No action needed"),)]),
     # All clusters: every cluster's verdict whatever Cluster is set to (the same rows from lab and from prod), worst first.
     ("All clusters", "lab", "relevant"): Spec(["Cluster", "Verdict"], [
-        ("lab", "action needed: 2"), ("dev", "attention: 2"), ("prod", "data not current"), ("stage", "pending: 1"),
-        ("tool", "no action needed")]),
+        ("lab", "action needed: 2"), ("dev", "attention: 2"), ("sla", "attention: 1"), ("prod", "data not current"),
+        ("stage", "pending: 1"), ("tool", "no action needed")]),
     ("All clusters", "prod", "relevant"): Spec(["Cluster", "Verdict"], [
-        ("lab", "action needed: 2"), ("dev", "attention: 2"), ("prod", "data not current"), ("stage", "pending: 1"),
-        ("tool", "no action needed")]),
+        ("lab", "action needed: 2"), ("dev", "attention: 2"), ("sla", "attention: 1"), ("prod", "data not current"),
+        ("stage", "pending: 1"), ("tool", "no action needed")]),
     ("All clusters", "lab", "all"): Spec(["Cluster", "Verdict"], [
-        ("lab", Raw("#E02F44")), ("dev", Raw("#FF9830")), ("prod", Raw("#6E6E6E")), ("stage", Raw("#6E6E6E")),
-        ("tool", Raw("#56A64B"))]),
+        ("lab", Raw("#E02F44")), ("dev", Raw("#FF9830")), ("sla", Raw("#FF9830")), ("prod", Raw("#6E6E6E")),
+        ("stage", Raw("#6E6E6E")), ("tool", Raw("#56A64B"))]),
+    # sla: an exporter with SLA terms. keycloak's high CVE is 26 days past its 14 days: the overdue alert is a
+    # warning, with its own words in the verdict.
+    ("Verdict", "sla", "relevant"): Spec(["Verdict"], [(Has("Attention: 1 workload", "1 past the SLA deadline"),)]),
+    ("Verdict", "sla", "all"): Spec(["Verdict"], [(Raw("#FF9830"),)]),
     ("Exposure status", "lab", "relevant"): Spec(["Exposure"], [(Has("Exposed: 1 workload"),)]),
     ("Exposure status", "lab", "all"): Spec(["Exposure"], [(Raw("#E02F44"),)]),
     ("Exposure status", "dev", "relevant"): Spec(["Exposure"], [(Has("Not exposed", "no exposed workloads"),)]),
@@ -167,7 +171,7 @@ EXPECT = {
     ("Changed since yesterday", "lab", "relevant"): Spec(["Workload", "CVE", "Reason"], [
         ("litellm/litellm", "CVE-2026-1001", Has("on KEV", "fix available")),
         ("monitoring/alloy", "CVE-2026-3003", Has("off KEV", "now critical")),
-        ("litellm/litellm", "CVE-2026-0410", "new image"), ("monitoring/alloy", "CVE-2026-3002", "EPSS ≥ 10%"),
+        ("litellm/litellm", "CVE-2026-0410", "new image"), ("monitoring/alloy", "CVE-2026-3002", "EPSS ≥ 10%,past SLA deadline"),
         ("litellm/litellm", "CVE-2026-1112", Has("EPSS < 10%")), ("litellm/litellm", "", "now exposed"),
         ("cache/redis", "", "no longer exposed"), ("cache/redis", "CVE-2026-0700", "workload gone")]),
     # Fixed at yesterday whatever Compare with says, like the verdict's line.
@@ -188,6 +192,13 @@ EXPECT = {
         ("monitoring/alloy", "alloy", Has("EPSS 20%", "fixable critical", "critical without fix"),
          "CVE-2026-3002 · +2 more")]),
     ("To do today", "tool", "relevant"): Spec(["Workload"], []),
+    # The overdue chip says by how much; the CVE is listed although nothing else about it alerts (priority 7).
+    ("To do today", "sla", "relevant"): Spec(["Workload", "Container", "Why", "CVEs"], [
+        ("keycloak/keycloak", "keycloak", Has("restricted", "overdue 26d"), "CVE-2026-2102")]),
+    # lab has a term for high CVEs only: alloy's is 12 hours past it, litellm's has time left. Without terms (tool)
+    # nothing has the chip.
+    ("To do today", "lab", "relevant", (("__k", "sla"),)): Spec(["Workload", "Why"], [
+        ("litellm/litellm", Lacks("overdue")), ("monitoring/alloy", Has("overdue 12h"))]),
     # The to-do list follows the alerts, which know no CVE filter: every chip and CVE stays with a CVE selected.
     # More: the other loaded CVEs of the container (litellm has four), reached through the +N more link to the CVEs tab.
     ("To do today", "lab", "relevant", (("cve", "CVE-2026-3001"),)): Spec(["Workload", "Why", "CVEs"], [
@@ -261,7 +272,8 @@ EXPECT = {
         # Re-rated high → critical (starts a critical alert) and taken off KEV.
         ("alert", "monitoring/alloy", "alloy", "CVE-2026-3003", Has("off KEV", "now critical")),
         ("alert", "litellm/litellm", "litellm", "CVE-2026-0410", "new image"),
-        ("alert", "monitoring/alloy", "alloy", "CVE-2026-3002", "EPSS ≥ 10%"),
+        # Its SLA deadline passed since yesterday too: that starts the overdue alert.
+        ("alert", "monitoring/alloy", "alloy", "CVE-2026-3002", "EPSS ≥ 10%,past SLA deadline"),
         # EPSS fell below 10%: stops a HighEPSS alert.
         ("alert", "litellm/litellm", "litellm", "CVE-2026-1112", Has("EPSS < 10%", "fix available")),
         ("alert", "litellm/litellm", "", "", "now exposed"),
@@ -283,7 +295,7 @@ EXPECT = {
         ("alert", "litellm/litellm", "CVE-2026-1001", Has("on KEV", "fix available")),
         ("alert", "monitoring/alloy", "CVE-2026-3003", Has("off KEV", "now critical")),
         ("alert", "litellm/litellm", "CVE-2026-0410", "new image"),
-        ("alert", "monitoring/alloy", "CVE-2026-3002", "EPSS ≥ 10%"),
+        ("alert", "monitoring/alloy", "CVE-2026-3002", "EPSS ≥ 10%,past SLA deadline"),
         ("alert", "litellm/litellm", "CVE-2026-1112", Has("EPSS < 10%", "fix available")),
         ("alert", "litellm/litellm", "", "now exposed"),
         ("alert", "cache/redis", "", "no longer exposed"),
@@ -380,6 +392,23 @@ EXPECT = {
     ("CVEs", "lab", "relevant", (("cve", "CVE-2026-3001"),)): Spec(["CVE", "Fix", "Exposure"], [
         ("CVE-2026-3001", "stdlib go1.24.4 → 1.24.9", "internal")]),
     ("CVEs", "lab", "relevant", (("cve", "CVE-2026-3003"),)): Spec(["Fix"], [("busybox 1.36.1 no fix",)]),
+    # Age: days since publication; Fix seen: days since the exporter first saw a fix; Due: only with SLA terms.
+    ("CVEs", "sla", "relevant"): Spec(["CVE", "age", "fixseen", "Due"], [("CVE-2026-2102", 40, 5, "26d overdue")]),
+    ("CVEs", "sla", "relevant", (("__k", "red"),)): Spec(["Due"], [(Raw("#E02F44"),)]),
+    ("CVEs", "lab", "relevant", (("cve", "CVE-2026-1001"), ("__k", "dates"))): Spec(["CVE", "age", "fixseen", "Due"], [
+        ("CVE-2026-1001", 40, 5, "")]),
+    # No fix: nothing seen. A high CVE with half a day left of lab's term, and one half a day over it.
+    ("CVEs", "lab", "relevant", (("cve", "GHSA-r7q2-aaaa-bbbb"), ("__k", "dates"))): Spec(["age", "fixseen", "Due"], [
+        (10, "", "11h left")]),
+    ("CVEs", "lab", "relevant", (("cve", "CVE-2026-3002"), ("__k", "dates"))): Spec(["age", "Due"], [
+        (11, "12h overdue")]),
+    # No publication date yet: no age and no deadline.
+    ("CVEs", "lab", "relevant", (("cve", "CVE-2026-3003"), ("__k", "dates"))): Spec(["age", "fixseen", "Due"], [
+        ("", "", "")]),
+    # A deadline that passed long before the comparison moment is no change.
+    ("Changes", "sla", "relevant"): Spec(["CVE"], []),
+    # An exporter that knows no dates: every row is there, the columns are empty.
+    ("CVEs", "tool", "relevant"): Spec(["CVE", "age", "fixseen", "Due"], [("CVE-2026-2102", "", "", "")]),
     # Name columns are plain text (data links), so the column filter shows IDs; severity is its own stripe column.
     ("CVEs", "lab", "relevant", (("cve", "CVE-2026-2102"),)): Spec(["sev", "CVE"], [("high", "CVE-2026-2102")]),
     ("CVEs by severity", "lab", "relevant"): Spec(["Critical", "High", "Medium"], [(3, 4, 1)]),
