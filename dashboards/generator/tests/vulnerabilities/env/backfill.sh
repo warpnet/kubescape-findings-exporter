@@ -3,7 +3,7 @@
 # blocks and restarts it, so offset queries (1d) have a baseline. Run once per stack; run_queries.py does that.
 set -euo pipefail
 E=$(cd "$(dirname "$0")" && pwd)
-for c in lab prod; do  # prod: a partial baseline (exporter only), for the Changes guard
+for c in lab prod big; do  # prod: a partial baseline (exporter only), for the Changes guard; big: for --time
   f=$(mktemp)
   python3 -I "$E/gen_metrics.py" $c baseline > "$f"
   chmod 644 "$f"

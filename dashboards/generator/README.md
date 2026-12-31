@@ -103,8 +103,8 @@ dashboards/generator/tests/vulnerabilities/run.sh --down   # about a minute; --d
 ```
 
 `run.sh` regenerates the dashboard, starts a local Prometheus (`:3988`) and Grafana 13.3 (`:3989`) in Docker, serves
-synthetic metrics for six clusters (`env/gen_metrics.py`: lab, dev, tool, prod, stage and sla, with a second scrape
-of lab as an exporter restart), backfills lab's state a day ago (`env/backfill.sh`), loads the chart's own rules
+synthetic metrics for seven clusters (`env/gen_metrics.py`: lab, dev, tool, prod, stage, sla and big, with a second
+scrape of lab as an exporter restart), backfills lab's state a day ago (`env/backfill.sh`), loads the chart's own rules
 (`chart/files/rules.yaml`, rendered with `helm template`), runs every panel's queries through Grafana as the browser
 would, and compares them with `checks/expect.py`. Then `checks/static.sh` checks the dashboard's own structure (tabs,
 variables, queries). It needs Docker, Python 3, `helm`, `jq`, `yq` and `curl`. It is not part of CI: it needs Docker,
@@ -119,6 +119,13 @@ two images and about a minute.
 - `env/chrome.sh dom|shot URL` renders a page in headless Chrome (`CHROME` overrides the path) for a screenshot or
   the final HTML, where links and `${...}` variables are filled in. `env/import.sh <file>` loads a dashboard into
   the local Grafana.
+- **A change that should make a panel faster is measured**: with the stack running (`run.sh` without `--down`),
+  `python3 -I dashboards/generator/tests/vulnerabilities/checks/run_queries.py --time` runs every panel three times
+  for the cluster `big` and prints the median time and the rows per panel, slowest first. `big` is generated at the
+  size of a real cluster (50 images, 7,500 image CVE rows, 1,600 loaded ones, with a slightly different state a day
+  ago) and has no expectations. Its baseline holds for an hour after the stack starts. Grafana runs the queries of
+  a panel one after another, so a panel takes the sum of its queries: count how often a query reads
+  `kubescape_image_vulnerability`, and how often over a window.
 
 ## What each dashboard shows
 

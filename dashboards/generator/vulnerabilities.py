@@ -1954,10 +1954,18 @@ def change_facts(since):
     img_f = img.replace("}", ', severity=~"$severity"}')
     # Severity: a CVE whose severity matches now or at B, so a re-rating reads as a change, not as new or resolved.
     # A filter only, so one instant at B is enough (the hour-long window over every image series cost 20 times more).
-    sev = f"and on (cluster, cve) ({img_f} or {img_f} offset {since})"
+    sev = f"({img_f} or {img_f} offset {since})"
     on_wl = "and on (cluster, namespace, workload, container, digest)"
     by_ctr = "unless on (cluster, namespace, workload, container)"
     rel_all = f"kubescape_workload_vulnerability_relevant{{{C}, {NS}, {WL}}}"
+    # CV is every CVE of the running images (9,000 rows, close to the SQL input limit on its own). With Show loaded
+    # the rows only need the CVEs that are loaded somewhere at one of the two moments: the SQL drops what neither side
+    # has loaded in that container. With Show all only with a selection (ALL_SHOWN), like the other lists.
+    # The same set of CVEs for both moments, and worked out on the CVE alone, so the image series are read once per
+    # moment plus four instants for this filter. Selecting per side (the loaded digest and CVE there, the CVE anywhere
+    # on the other side) read them nine times per moment, three of those over the hour-long window at B, and Grafana
+    # runs a panel's queries one after another: the comparison panels took ten seconds on a real cluster (2026-12-30).
+    cves = (f"({sev} and on (cluster, cve) ({rel_all} or {at_b(rel_all, since)})) or ({sev} {ALL_SHOWN})")
     pairs = [
         # Loaded CVEs, for the digest the container ran at that moment (storage keeps scans of earlier images).
         # At B: not for containers whose current image has no relevancy data yet (the node-agent has not seen it
@@ -1969,26 +1977,16 @@ def change_facts(since):
         ("CW", ("namespace", "workload", "wk", "container", "digest"), None,
          lambda b: f" {by_ctr} ({WLD_NI} unless on (cluster, digest) kubescape_image_info{{{C}}})" if b else ""),
         ("CV", ("digest", "cve", "package", "version", "severity", "fix_state", "fixed_version"), img,
-         lambda b: f"{sev} and on (cluster, digest) {wld(b, since)}"),
+         lambda b: f"and on (cluster, cve) ({cves}) and on (cluster, digest) {wld(b, since)}"),
         ("CK", ("cve",), f'kubescape_cve_kev{{{C}, cve=~"$cve"}}', lambda b: ""),
         ("CE", ("cve",), f'kubescape_cve_epss_score{{{C}, cve=~"$cve"}}', lambda b: ""),
         ("CX", ("namespace", "workload", "access"), f"kubescape_workload_exposure_info{{{C}, {NS}, {WL}}}",
          lambda b: ""),
     ]
-    # CV is every CVE of the running images (9,000 rows, close to the SQL input limit on its own). With Show
-    # loaded the rows only need the CVEs loaded on one side: on that side the loaded digest and CVE, on the other side
-    # the CVE anywhere (the same CVE in the container's image of that moment, loaded or not). Exact for Show loaded.
-    # With Show all only with a selection (ALL_SHOWN), like the other lists.
-    rel_b = at_b(rel_all, since)
-    loaded = {False: (rel_all, rel_b), True: (rel_b, rel_all)}
     out = []
     for ref, labels, sel, tail in pairs:
         for b in (False, True):
             expr = (wld(b, since) + tail(b)) if sel is None else f"{at_b(sel, since) if b else sel} {tail(b)}".strip()
-            if ref == "CV":
-                same, other = loaded[b]
-                expr = (f"(({expr}) and on (cluster, digest, cve) {same}) or (({expr}) and on (cluster, cve) {other}) "
-                        f"or (({expr}) {ALL_SHOWN})")
             if "wk" in labels:
                 expr = wk(expr)
             out.append({"refId": ref + ("B" if b else ""), "expr": fb(expr, labels), "format": "table",
