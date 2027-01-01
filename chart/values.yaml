@@ -42,9 +42,10 @@ feeds:
   # ENISA's EUVD list of exploited vulnerabilities: CISA's catalog plus CVEs only ENISA lists. A CVE on either list
   # counts as known exploited.
   euvdURL: https://euvdservices.enisa.europa.eu/api/kev/dump
-  # Prefix of a CVE Record at cve.org. The exporter asks it once per CVE on the cluster for the publication date, at
-  # most two requests a second; persistence below keeps the answers across restarts. Empty switches the lookups and
-  # kubescape_cve_published_timestamp_seconds off, and with them the severity terms of the SLA.
+  # Prefix of a CVE Record at cve.org. The exporter asks it once per CVE on the cluster for the publication date, one
+  # at a time and within the rate limit the source reports; persistence below keeps the answers across restarts.
+  # Empty switches the lookups and kubescape_cve_published_timestamp_seconds off, and with them the severity terms of
+  # the SLA.
   cveURL: https://cveawg.mitre.org/api/cve/
   # Kubescape regolibrary's control-to-framework mapping (CIS, NSA, MITRE...). Pinned to a release; Renovate bumps
   # it. Empty maps every control to framework="unmapped".

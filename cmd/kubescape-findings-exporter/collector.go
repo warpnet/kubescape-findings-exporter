@@ -132,18 +132,30 @@ func (c *Collector) Set(s Snapshot, at time.Time) {
 	c.rebuildFindings()
 }
 
-// MissingPublished returns the CVE IDs on the cluster without a publication date, sorted. Only CVE IDs: a GHSA or GO
-// ID without a CVE alias has no CVE Record.
+// MissingPublished returns the CVE IDs on the cluster without a publication date: the loaded ones first, as they carry
+// the deadlines, each part sorted. Only CVE IDs: a GHSA or GO ID without a CVE alias has no CVE Record.
 func (c *Collector) MissingPublished() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
+	loaded := map[string]bool{}
+	for _, r := range c.snap.Relevant {
+		loaded[c.ids[r.CVE]] = true
+	}
 	missing := map[string]bool{}
 	for _, cve := range c.ids {
 		if _, ok := c.dates.Published[cve]; !ok && strings.HasPrefix(cve, "CVE-") {
 			missing[cve] = true
 		}
 	}
-	return slices.Sorted(maps.Keys(missing))
+	return slices.SortedFunc(maps.Keys(missing), func(a, b string) int {
+		if loaded[a] != loaded[b] {
+			if loaded[a] {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
 }
 
 // AddPublished adds publication dates. sourceOK says the source answered every lookup of the round, which counts as a

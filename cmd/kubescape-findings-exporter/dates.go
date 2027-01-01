@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -27,24 +28,60 @@ const datesFile = "cve-dates.json"
 // not a failure of the source, so it does not count against it.
 var errNoDate = errors.New("no publication date")
 
-// fetchPublished asks for the CVE Record at url and returns its publication time.
-func fetchPublished(ctx context.Context, hc *http.Client, url string) (time.Time, error) {
+// defaultPause is the time between two lookups at a source that does not report its rate limit.
+const defaultPause = 500 * time.Millisecond
+
+// fetchPublished asks for the CVE Record at url and returns its publication time, and how long to wait before the next
+// request.
+func fetchPublished(ctx context.Context, hc *http.Client, url string) (time.Time, time.Duration, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, defaultPause, err
 	}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, defaultPause, err
 	}
 	defer resp.Body.Close()
+	pause := nextPause(resp.StatusCode, resp.Header)
 	switch resp.StatusCode {
 	case http.StatusOK:
-		return parseCVERecord(resp.Body)
+		t, err := parseCVERecord(resp.Body)
+		return t, pause, err
 	case http.StatusNotFound:
-		return time.Time{}, errNoDate
+		return time.Time{}, pause, errNoDate
 	}
-	return time.Time{}, fmt.Errorf("%s: %s", url, resp.Status)
+	return time.Time{}, pause, fmt.Errorf("%s: %s", url, resp.Status)
+}
+
+// nextPause reads from an answer how long to wait before the next request. cve.org reports its limit (the RateLimit
+// headers) and it is one limit for all its users: with more than a fifth of the window left the next request goes at
+// once, below that it waits for the next window, so this exporter is never the one that uses it up. A refusal (429)
+// waits as long as it says. A source that reports nothing gets a fixed pause.
+func nextPause(status int, h http.Header) time.Duration {
+	seconds := func(name string) (int, bool) {
+		n, err := strconv.Atoi(h.Get(name))
+		return n, err == nil && n >= 0
+	}
+	pause := defaultPause
+	reset, hasReset := seconds("RateLimit-Reset")
+	limit, hasLimit := seconds("RateLimit-Limit")
+	remaining, hasRemaining := seconds("RateLimit-Remaining")
+	switch {
+	case status == http.StatusTooManyRequests:
+		pause = time.Minute
+		if after, ok := seconds("Retry-After"); ok {
+			pause = time.Duration(after) * time.Second
+		} else if hasReset {
+			pause = time.Duration(reset) * time.Second
+		}
+	case hasLimit && hasRemaining && remaining*5 >= limit:
+		pause = 0
+	case hasLimit && hasRemaining && hasReset:
+		pause = time.Duration(reset) * time.Second
+	}
+	// A source that asks for hours is asked again in the next round instead.
+	return min(pause, 5*time.Minute)
 }
 
 // parseCVERecord reads the publication time of one CVE Record (cve.org's JSON 5 format). A rejected ID has a record
@@ -114,16 +151,18 @@ func saveJSON(dir, name string, v any) error {
 	return err
 }
 
-// lookupRound asks get for every ID, one at a time and pause apart. It returns what it learned, the IDs it got no date
-// for (to ask again later, not at once) and the last error of the source, nil when it answered every time. Five such
-// errors in a row end the round: an outage and a rate limit look the same from here, and the answer to both is to stop
-// asking. The IDs not reached are in neither result.
-func lookupRound(ctx context.Context, ids []string, pause time.Duration,
-	get func(context.Context, string) (time.Time, error)) (found map[string]time.Time, failed []string, err error) {
+// lookupRound asks get for every ID, one at a time, and waits between two as long as get says. It returns what it
+// learned, the IDs it got no date for (to ask again later, not at once) and the last error of the source, nil when it
+// answered every time. Five such errors in a row end the round: the source is down or keeps refusing, and the answer
+// to both is to stop asking. The IDs not reached are in neither result.
+func lookupRound(ctx context.Context, ids []string,
+	get func(context.Context, string) (time.Time, time.Duration, error)) (found map[string]time.Time, failed []string,
+	err error) {
 	found = map[string]time.Time{}
 	inARow := 0
+	var pause time.Duration
 	for i, id := range ids {
-		if i > 0 {
+		if i > 0 && pause > 0 {
 			select {
 			case <-ctx.Done():
 			case <-time.After(pause):
@@ -132,7 +171,8 @@ func lookupRound(ctx context.Context, ids []string, pause time.Duration,
 		if ctx.Err() != nil {
 			break
 		}
-		t, gerr := get(ctx, id)
+		t, wait, gerr := get(ctx, id)
+		pause = wait
 		switch {
 		case gerr == nil:
 			found[id], inARow = t, 0

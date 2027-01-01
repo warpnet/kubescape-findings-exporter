@@ -282,6 +282,19 @@ const (
 	fixSeenSeries   = "kubescape_cve_fix_seen_timestamp_seconds"
 )
 
+func TestMissingPublishedLoadedFirst(t *testing.T) {
+	c := NewCollector(testSLA, Dates{}, true)
+	s := datesSnapshot()
+	s.ImageVulns = append(s.ImageVulns,
+		ImageVuln{"docker.io/library/nginx", digestA, "1.27", "CVE-2023-9", "low", "zlib", "1.0", "", "not-fixed"})
+	c.Set(s, day(t, "2026-12-30"))
+	// The loaded CVEs carry the deadlines, so they are asked before the older CVE-2023-9 that nothing loads.
+	want := []string{"CVE-2024-1", "CVE-2024-2", "CVE-2023-9", "CVE-2024-3"}
+	if got := c.MissingPublished(); !slices.Equal(got, want) {
+		t.Fatalf("missing = %v, want %v", got, want)
+	}
+}
+
 func TestCollectorDates(t *testing.T) {
 	c := NewCollector(testSLA, Dates{}, true)
 	set := day(t, "2026-12-30")
