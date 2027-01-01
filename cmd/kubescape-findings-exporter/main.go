@@ -257,22 +257,38 @@ func main() {
 				ids := slices.DeleteFunc(collector.MissingPublished(), func(id string) bool {
 					return time.Since(asked[id]) < *feedInterval
 				})
-				// One every 500 ms: a cluster's few thousand CVEs take minutes, once, and it stays far below the
-				// source's limit.
-				found, failed, err := lookupRound(ctx, ids, 500*time.Millisecond,
-					func(ctx context.Context, id string) (time.Time, error) {
-						return fetchPublished(ctx, feedClient, *cveURL+id)
-					})
-				collector.AddPublished(found, err == nil, time.Now())
-				for _, id := range failed {
-					asked[id] = time.Now()
+				if len(ids) > 0 {
+					slog.Info("looking up CVE publication dates", "cves", len(ids))
 				}
-				persist()
+				// A part at a time: its dates are served and saved before the next part, so a first round of
+				// thousands of CVEs shows its progress and a restart loses one part at most.
+				found, without := 0, 0
+				var err error
+				for part := range slices.Chunk(ids, 50) {
+					var dates map[string]time.Time
+					var failed []string
+					dates, failed, err = lookupRound(ctx, part,
+						func(ctx context.Context, id string) (time.Time, time.Duration, error) {
+							return fetchPublished(ctx, feedClient, *cveURL+id)
+						})
+					collector.AddPublished(dates, err == nil, time.Now())
+					for _, id := range failed {
+						asked[id] = time.Now()
+					}
+					persist()
+					found, without = found+len(dates), without+len(failed)
+					if err != nil || ctx.Err() != nil {
+						break
+					}
+				}
+				if len(ids) == 0 {
+					collector.AddPublished(nil, true, time.Now())
+				}
 				if err != nil {
 					slog.Error("look up CVE publication dates, trying again later", "err", err)
 				}
 				if len(ids) > 0 {
-					slog.Info("looked up CVE publication dates", "found", len(found), "without_date", len(failed),
+					slog.Info("looked up CVE publication dates", "found", found, "without_date", without,
 						"asked", len(ids))
 				}
 				select {

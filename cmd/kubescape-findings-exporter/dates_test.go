@@ -57,13 +57,13 @@ func TestFetchPublished(t *testing.T) {
 	}))
 	defer srv.Close()
 	ctx := context.Background()
-	if got, err := fetchPublished(ctx, srv.Client(), srv.URL+"/CVE-2023-3519"); err != nil || got.Year() != 2023 {
+	if got, _, err := fetchPublished(ctx, srv.Client(), srv.URL+"/CVE-2023-3519"); err != nil || got.Year() != 2023 {
 		t.Errorf("a record: %v, %v", got, err)
 	}
-	if _, err := fetchPublished(ctx, srv.Client(), srv.URL+"/CVE-2026-1"); !errors.Is(err, errNoDate) {
+	if _, _, err := fetchPublished(ctx, srv.Client(), srv.URL+"/CVE-2026-1"); !errors.Is(err, errNoDate) {
 		t.Errorf("404: %v, want errNoDate", err)
 	}
-	if _, err := fetchPublished(ctx, srv.Client(), srv.URL+"/x"); err == nil || errors.Is(err, errNoDate) {
+	if _, _, err := fetchPublished(ctx, srv.Client(), srv.URL+"/x"); err == nil || errors.Is(err, errNoDate) {
 		t.Errorf("429: %v, want an error of the source", err)
 	}
 }
@@ -144,14 +144,15 @@ func TestLookupRound(t *testing.T) {
 	down := errors.New("down")
 	var asked []string
 	// get answers with the error answer(id) returns, or with a date.
-	get := func(answer func(string) error) func(context.Context, string) (time.Time, error) {
+	pause := time.Duration(0)
+	get := func(answer func(string) error) func(context.Context, string) (time.Time, time.Duration, error) {
 		asked = nil
-		return func(_ context.Context, id string) (time.Time, error) {
+		return func(_ context.Context, id string) (time.Time, time.Duration, error) {
 			asked = append(asked, id)
 			if err := answer(id); err != nil {
-				return time.Time{}, err
+				return time.Time{}, pause, err
 			}
-			return at, nil
+			return at, pause, nil
 		}
 	}
 	only := func(id string, err error) func(string) error {
@@ -164,7 +165,7 @@ func TestLookupRound(t *testing.T) {
 	}
 	bg := context.Background()
 
-	found, failed, err := lookupRound(bg, []string{"a", "b", "c"}, 0, get(only("b", down)))
+	found, failed, err := lookupRound(bg, []string{"a", "b", "c"}, get(only("b", down)))
 	if len(found) != 2 || !found["a"].Equal(at) || !found["c"].Equal(at) || !slices.Equal(failed, []string{"b"}) ||
 		len(asked) != 3 || !errors.Is(err, down) {
 		t.Fatalf("one failure: found %v, failed %v, asked %v, err %v", found, failed, asked, err)
@@ -172,19 +173,19 @@ func TestLookupRound(t *testing.T) {
 
 	// An ID without a date is asked again later, and the source did answer: no error.
 	ids := []string{"1", "2", "3", "4", "5", "6", "7", "8"}
-	found, failed, err = lookupRound(bg, ids, 0, get(func(string) error { return errNoDate }))
+	found, failed, err = lookupRound(bg, ids, get(func(string) error { return errNoDate }))
 	if len(found) != 0 || len(failed) != 8 || len(asked) != 8 || err != nil {
 		t.Fatalf("no dates: found %v, failed %v, asked %v, err %v", found, failed, asked, err)
 	}
 
 	// Five failures in a row end the round; the rest is not asked and not reported as failed.
-	found, failed, err = lookupRound(bg, ids, 0, get(func(string) error { return down }))
+	found, failed, err = lookupRound(bg, ids, get(func(string) error { return down }))
 	if len(found) != 0 || !slices.Equal(failed, ids[:5]) || len(asked) != 5 || err == nil {
 		t.Fatalf("all fail: found %v, failed %v, asked %v, err %v", found, failed, asked, err)
 	}
 
 	// An answer in between starts the count again.
-	found, failed, _ = lookupRound(bg, ids, 0, get(func(id string) error {
+	found, failed, _ = lookupRound(bg, ids, get(func(id string) error {
 		if id == "5" {
 			return nil
 		}
@@ -196,8 +197,54 @@ func TestLookupRound(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(bg)
 	cancel()
-	found, failed, _ = lookupRound(ctx, ids, time.Hour, get(func(string) error { return nil }))
+	found, failed, _ = lookupRound(ctx, ids, get(func(string) error { return nil }))
 	if len(found) != 0 || len(failed) != 0 || len(asked) != 0 {
 		t.Fatalf("cancelled: found %v, failed %v, asked %v", found, failed, asked)
+	}
+
+	// The source says how long to wait before the next request; nothing waits after the last one, which asks for an
+	// hour here.
+	asked = nil
+	ctx, cancel = context.WithTimeout(bg, 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	found, _, _ = lookupRound(ctx, ids[:3], func(_ context.Context, id string) (time.Time, time.Duration, error) {
+		if id == "3" {
+			return at, time.Hour, nil
+		}
+		return at, 30 * time.Millisecond, nil
+	})
+	if took := time.Since(start); len(found) != 3 || took < 60*time.Millisecond || took > 4*time.Second {
+		t.Fatalf("three lookups 30 ms apart: found %v in %v, want two pauses", found, took)
+	}
+}
+
+func TestNextPause(t *testing.T) {
+	const limit, remaining, reset = "RateLimit-Limit", "RateLimit-Remaining", "RateLimit-Reset"
+	h := func(kv ...string) http.Header {
+		h := http.Header{}
+		for i := 0; i < len(kv); i += 2 {
+			h.Set(kv[i], kv[i+1])
+		}
+		return h
+	}
+	for _, c := range []struct {
+		name   string
+		status int
+		header http.Header
+		want   time.Duration
+	}{
+		{"room left: go on at once", 200, h(limit, "25000", remaining, "20000", reset, "40"), 0},
+		{"a fifth left: wait for the window", 200, h(limit, "25000", remaining, "4999", reset, "40"), 40 * time.Second},
+		{"no limit reported: the fixed pause", 200, h(), defaultPause},
+		{"a header that is no number: the fixed pause", 200, h(limit, "x", remaining, "1"), defaultPause},
+		{"refused: as long as it says", 429, h("Retry-After", "7"), 7 * time.Second},
+		{"refused without Retry-After: the window", 429, h(reset, "12"), 12 * time.Second},
+		{"refused without a word: a minute", 429, h(), time.Minute},
+		{"never longer than five minutes", 429, h("Retry-After", "86400"), 5 * time.Minute},
+	} {
+		if got := nextPause(c.status, c.header); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
 	}
 }

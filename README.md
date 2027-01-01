@@ -419,10 +419,14 @@ GitHub releases. The full EPSS file (about 400,000 CVEs) takes about 35 MB in me
 the cluster are exported.
 
 The publication dates are not a download but one request per CVE (`--cve-url` followed by the ID), for the CVEs on
-the cluster that have no date yet: one every 500 ms, each CVE once. An ID without a record is asked again after a
-feed interval, and five failures in a row end a round until the next minute. The `cve` feed timestamp moves while
-cve.org answers. With `--cache-dir` the dates are kept in `cve-dates.json`, written after every change. CVE data is
-used under the [CVE Terms of Use](https://www.cve.org/Legal/TermsOfUse).
+the cluster that have no date yet: one at a time, each CVE once, the loaded CVEs first. cve.org reports its rate limit
+with every answer, one limit for all its users: the exporter asks on while more than a fifth of the window is left,
+waits for the next window below that and waits as long as a refusal (429) says. A source that reports no limit gets
+one request every 500 ms. The dates are served and saved per 50 CVEs, so a first round shows its progress and a
+restart loses little. An ID without a record is asked again after a feed interval, and five failures in a row end a
+round until the next minute. The `cve` feed timestamp moves while cve.org answers. With `--cache-dir` the dates are
+kept in `cve-dates.json`, written after every change. CVE data is used under the
+[CVE Terms of Use](https://www.cve.org/Legal/TermsOfUse).
 
 The exposure objects and the posture summaries are listed in the same refresh; the snapshot and its timestamp only
 change when the manifests, every exposure list and the summary list succeed. Gateway API versions are discovered per resource (the preferred version first), so a
