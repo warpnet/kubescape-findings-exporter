@@ -479,8 +479,12 @@ EXPECT = {
             ("alloy:v1.11.0", "stdlib go1.24.4 → 1.24.9", "1 1 -", "1 1 -", "", "0.2", "internal", 1),
             ("litellm:1.77.3", "openssl 3.0.15 → 3.0.17", "- 1 -", "- 1 -", "", "0.12", "public", 1),
             ("keycloak:26.4", "netty 4.1.100 → 4.1.118", "- 1 -", "- 1 -", "", "0.05", "restricted", 1)]),
+    # KEV and EPSS follow Show like the rows: the bump that only clears a CVE nothing loads has that CVE's EPSS.
     ("Upgrades", "lab", "all"): Spec(["Image", "Fix", "Clears (loaded)", "Clears (all)", "EPSS"], [
-        (ANY,) * 5] * 4 + [("litellm:1.77.3", "libxml2 2.9.10 → 2.9.14", "- - -", "1 - -", "")]),
+        (ANY,) * 5] * 4 + [("litellm:1.77.3", "libxml2 2.9.10 → 2.9.14", "- - -", "1 - -", "0.01")]),
+    # Fixable follows Show too: litellm's image has a fourth CVE with a fix, which nothing loads.
+    ("Images", "lab", "all"): Spec(["Image", "Fixable"], [
+        ("alloy:v1.11.0", 2), ("litellm:1.77.3", 4), ("keycloak:26.4", 1)]),
     ("Upgrades", "tool", "relevant"): Spec(["Image", "Fix"], [("keycloak:26.4", "netty 4.1.100 → 4.1.118")]),
     # By package: the bumps per package over all images, KEV first, then loaded criticals. The scenario has no package shared
     # by two images; the merge over images (Images > 1, "N versions", the highest target) is checked on real lab data.

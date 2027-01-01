@@ -1434,22 +1434,24 @@ def images_table():
     MAX(CASE WHEN fix_state = 'fixed' THEN 1 ELSE 0 END) AS fixed FROM va GROUP BY digest, cve),
 lc AS (SELECT digest, cve, MAX({sev_rank('severity')}) AS sevr,
     MAX(CASE WHEN fix_state = 'fixed' THEN 1 ELSE 0 END) AS fixed FROM rv GROUP BY digest, cve),
-a1 AS (SELECT digest, COUNT(*) AS n, {sev_counts} FROM ac GROUP BY digest),
+a1 AS (SELECT digest, COUNT(*) AS n, SUM(fixed) AS fixable, {sev_counts} FROM ac GROUP BY digest),
 l1 AS (SELECT digest, COUNT(*) AS n, SUM(fixed) AS fixable, {sev_counts} FROM lc GROUP BY digest),
 wl AS (SELECT digest, COUNT(DISTINCT CONCAT(namespace, '/', workload)) AS n FROM w GROUP BY digest),
 im AS (SELECT DISTINCT image, tag, digest FROM i)
 SELECT {image_ref("im")} AS Image, im.image AS img, SUBSTRING(im.digest, 8, 12) AS Digest,
   {sev_bar("COALESCE(l1.c, 0)", "COALESCE(l1.h, 0)", "COALESCE(l1.m, 0)")} AS Loaded,
   {sev_bar("a1.c", "a1.h", "a1.m", solid=False)} AS `All`,
-  COALESCE(l1.fixable, 0) AS Fixable, COALESCE(wl.n, 0) AS Workloads
+  CASE WHEN '$show' = 'all' THEN a1.fixable ELSE COALESCE(l1.fixable, 0) END AS Fixable,
+  COALESCE(wl.n, 0) AS Workloads
 FROM a1 JOIN im ON im.digest = a1.digest LEFT JOIN l1 ON l1.digest = a1.digest LEFT JOIN wl ON wl.digest = a1.digest
 ORDER BY COALESCE(l1.c, 0) DESC, COALESCE(l1.h, 0) DESC, a1.c DESC, {image_ref("im")}"""
-    # Fixable counts loaded CVEs with a fix, as the Workloads and Exposed workloads tables do (it counted all CVEs
-    # here until 2026-11-14, so the same image showed 4 there and 3 elsewhere).
+    # Fixable follows Show, as on the Workloads table: the loaded CVEs with a fix, or all (it always counted all
+    # here until 2026-11-14, so the same image showed 4 here and 3 there with Show loaded).
     cols = ["Loaded", "All"]
     return table("Images", "One row per image running in the selected workloads with at least one CVE. Loaded: unique "
                  "critical (purple), high (red) and medium (orange) CVEs a workload loads at runtime; All: every CVE "
-                 "in the image. Fixable: loaded CVEs with a fixed version. Click an image to list its findings below.",
+                 "in the image. Fixable: CVEs with a fixed version, following Show (loaded, or all). Click an "
+                 "image to list its findings below.",
                  refs + [sql(s)],
                  html(*cols) + hide("img") + [dlink("Image", "Images", image=fld("img"))] + [width(c, 150) for c in cols]
                  + [width("Digest", 120), width("Fixable", 80), width("Workloads", 110)],
@@ -1506,6 +1508,12 @@ def images():
             (findings_table(), 0, 24, 24, 14), (not_scanned_table(), 0, 38, 24, 7)]
 
 
+# SQL: the CVE of a row counts for KEV, EPSS and Fixable. They follow Show like the rows do: with Show all a row that
+# is only there for a CVE nothing loads said nothing about it (seen 2027-01-01 on the Workloads table: a critical on
+# both exploited lists, in the image and not loaded). {}: the alias of the loaded CVEs.
+SHOWN = "('$show' = 'all' OR {}.cve IS NOT NULL)"
+
+
 def upgrades_table(title="Upgrades", desc="Every package bump that clears CVEs in the images of the selected "
                    "workloads (following Show: with Show relevant only bumps that clear a loaded CVE)."):
     """One row per image, package and installed version with a fix, the CVEs it clears
@@ -1523,8 +1531,8 @@ ua AS (SELECT v.image, v.tag, v.digest, v.package, v.version, v.cve, MAX({sev_ra
   GROUP BY v.image, v.tag, v.digest, v.package, v.version, v.cve),
 ul AS (SELECT DISTINCT digest, package, version, cve FROM rv WHERE fix_state = 'fixed'),
 uc AS (SELECT ua.image, ua.tag, ua.digest, ua.package, ua.version, {loaded}, COUNT(ul.cve) AS lt, {every},
-    COUNT(*) AS alln, COUNT(DISTINCT CASE WHEN ul.cve IS NOT NULL AND k.cve IS NOT NULL THEN ua.cve END) AS kev,
-    MAX(CASE WHEN ul.cve IS NOT NULL THEN COALESCE(e.epss, -1) ELSE -1 END) AS epss
+    COUNT(*) AS alln, COUNT(DISTINCT CASE WHEN {SHOWN.format("ul")} AND k.cve IS NOT NULL THEN ua.cve END) AS kev,
+    MAX(CASE WHEN {SHOWN.format("ul")} THEN COALESCE(e.epss, -1) ELSE -1 END) AS epss
   FROM ua LEFT JOIN ul ON ul.digest = ua.digest AND ul.package = ua.package AND ul.version = ua.version
     AND ul.cve = ua.cve
   LEFT JOIN k ON k.cve = ua.cve LEFT JOIN e ON e.cve = ua.cve
@@ -1547,8 +1555,9 @@ ORDER BY uc.kev DESC, uc.lc DESC, uc.lt DESC, uc.alln DESC, dw.a DESC, Image, uc
     return table(title, desc + " Fix: the installed version and the lowest version that fixes all CVEs of that "
                  "package version (a fixed package version does not mean the image has a release with it yet). "
                  "Clears: the unique critical (purple), high (red) and medium (orange) CVEs the bump removes, loaded "
-                 "at runtime (solid) and all (tinted). KEV: loaded CVEs it clears that are on the KEV list. EPSS: the highest "
-                 "EPSS among the loaded CVEs it clears. Exposure: the "
+                 "at runtime (solid) and all (tinted). KEV: CVEs it clears that are on CISA's KEV catalog or ENISA's "
+                 "exploited list. EPSS: the highest EPSS among the CVEs it clears. Both follow Show: of the loaded "
+                 "CVEs, or of all. Exposure: the "
                  "most open way in to the workloads running the image. KEV first, then loaded criticals.",
                  refs + [sql(s)],
                  html("Fix", "KEV", "Exposure", *cols) + hide("img")
@@ -1575,7 +1584,7 @@ ba AS (SELECT v.package, v.version, v.digest, v.cve, MAX({sev_rank('v.severity')
 bv AS (SELECT package, cve, MAX(sevr) AS sevr FROM ba GROUP BY package, cve),
 bl AS (SELECT DISTINCT package, cve FROM rv WHERE fix_state = 'fixed'),
 bc AS (SELECT bv.package, {loaded}, COUNT(bl.cve) AS lt, {every},
-    COUNT(DISTINCT CASE WHEN bl.cve IS NOT NULL AND k.cve IS NOT NULL THEN bv.cve END) AS kev
+    COUNT(DISTINCT CASE WHEN {SHOWN.format("bl")} AND k.cve IS NOT NULL THEN bv.cve END) AS kev
   FROM bv LEFT JOIN bl ON bl.package = bv.package AND bl.cve = bv.cve LEFT JOIN k ON k.cve = bv.cve
   GROUP BY bv.package),
 bi AS (SELECT package, COUNT(DISTINCT digest) AS imgs, COUNT(DISTINCT version) AS nv, MIN(version) AS v1
@@ -1597,9 +1606,8 @@ ORDER BY bc.kev DESC, bc.lc DESC, bc.lt DESC, bi.imgs DESC, bc.package"""
                  "a dependency or base image layer that many images share: one fix, many images. Fix: the package, "
                  "the installed version (or how many versions) and the highest of the per-image fixed versions. "
                  "Images and Workloads: where the package is installed with a fix available. Clears: the unique "
-                 "critical, high and medium CVEs, loaded (solid) and all (tinted). KEV: loaded CVEs on CISA's KEV "
-                 "catalog or ENISA's exploited list it "
-                 "clears. KEV first, then loaded criticals.",
+                 "critical, high and medium CVEs, loaded (solid) and all (tinted). KEV: CVEs on CISA's KEV "
+                 "catalog or ENISA's exploited list it clears, following Show. KEV first, then loaded criticals.",
                  refs + [sql(s)], html("Fix", "KEV", *cols)
                  + [width("Images", 90), width("Workloads", 100), width("KEV", 85)] + [width(c, 150) for c in cols],
                  "Nothing to upgrade")
