@@ -74,7 +74,7 @@ They need:
 
 A Grafana SQL expression refuses more than 100,000 input or output cells (rows × columns) by default; a panel over
 the limit shows `[sse.sql.input_limit_exceeded]`. The default view of the Vulnerabilities dashboard stays well below
-that, but Show all with a namespace selected and the Changes tab can pass it. Raise the limits in `grafana.ini`:
+that, but Show all with a namespace selected can pass it. Raise the limits in `grafana.ini`:
 
 ```ini
 [expressions]

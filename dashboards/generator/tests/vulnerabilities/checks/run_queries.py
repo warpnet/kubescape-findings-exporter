@@ -26,7 +26,7 @@ DEFAULTS = {"namespace": ".*", "workload": ".*", "image": ".*", "cve": ".*", "se
 
 def refresh_metrics():
     """Timestamps in the scenario are relative to now; rewrite them and wait for one scrape."""
-    for c in ("lab", "dev", "tool", "prod", "stage", "sla", "big"):
+    for c in ("lab", "dev", "tool", "prod", "stage", "sla", "old", "big"):
         with open(os.path.join(ENV, "www", c, "metrics"), "w") as f:
             subprocess.run([sys.executable, "-I", os.path.join(ENV, "gen_metrics.py"), c], stdout=f, check=True)
     with open(os.path.join(ENV, "www", "lab", "exporter"), "w") as f:
@@ -126,7 +126,7 @@ def main():
         return
     by_title = {e["spec"]["title"]: e for e in d["spec"]["elements"].values()}
     bad = 0
-    for cluster in ("lab", "dev", "tool", "prod", "stage", "sla"):
+    for cluster in ("lab", "dev", "tool", "prod", "stage", "sla", "old"):
         for name, el in d["spec"]["elements"].items():
             _, errs = run_element(el, {"cluster": cluster, **DEFAULTS})
             for e in errs:
@@ -140,8 +140,9 @@ def main():
             results[key] = None
             continue
         frames, errs = run_element(by_title[title], {**DEFAULTS, "cluster": cluster, "show": show, **over})
-        # big is there for --time only: it has no expectations, so it is no row of the All clusters panel either.
-        results[key] = [row for row in rows_of(frames) if row.get("Cluster") != "big"] if not errs else errs
+        # big is there for --time only and old for the Changes guard: neither is a row of the All clusters panel.
+        results[key] = [row for row in rows_of(frames) if row.get("Cluster") not in ("big", "old")] \
+            if not errs else errs
     problems = expect.check(results)
     for p in problems:
         print("FAIL -", p)
