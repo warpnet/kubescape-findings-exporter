@@ -1779,9 +1779,6 @@ def exposure():
             (exposed_workloads_table(), 0, 8, 24, 10), (entry_points_table(), 0, 18, 24, 10)]
 
 
-REL_SERIES = f"max by (cluster, {', '.join(REL_LABELS)}) ({FACTS['PR'][1]})"
-
-
 def img_sev(s):
     """CVEs of one severity in the images running in the selected workloads."""
     return (f"max by (cluster, {', '.join(VULN_LABELS)}) (kubescape_image_vulnerability{{{C}, severity=\"{s}\", "
@@ -1789,8 +1786,11 @@ def img_sev(s):
 
 
 def rel_sev(s):
-    return (f'{REL_SERIES} and on (cluster, digest, cve, package, version) '
-            f'kubescape_image_vulnerability{{{C}, severity="{s}", severity=~"$severity"}}')
+    """The loaded CVEs of one severity, from the recording rule: it has the severity and the image as labels and
+    only the running containers. Joining the exporter's series here, per day over 30 days, read every series that
+    existed in that month (77,000 relevant and 67,000 image series on a cluster with 6,500 and 13,000 now: each
+    rollout and each exporter restart makes new ones), and the panel timed out after 30 seconds (2027-01-01)."""
+    return f'{RV_METRIC}{{{C}, {NS}, {WL}, image=~"$image", cve=~"$cve", severity="{s}", severity=~"$severity"}}'
 
 
 def sev_colors(*names):
@@ -1876,24 +1876,26 @@ def data_health():
 
 # Shades per severity, darkest (medium) at the bottom of a stack: new in orange, resolved in green.
 def new_resolved():
-    """Unique loaded CVEs that appeared (orange) or disappeared (green) per day, side by side. The Severity filter
-    uses the image series: of now for new, of a day ago for resolved."""
-    # offset only applies to a selector: compare the relevant series themselves, now and a day ago.
-    rel = f'kubescape_workload_vulnerability_relevant{{{C}, {NS}, {WL}, cve=~"$cve"}}'
-    # A window a day ago as the baseline (WINDOW; a scrape gap would otherwise mark every CVE new or resolved).
-    now, ago = f"count by (cve) ({rel})", f"count by (cve) (max_over_time({rel}[{WINDOW}] offset 1d))"
+    """Unique loaded CVEs that appeared (orange) or disappeared (green) per day, side by side. On the finding
+    series: it has the severity as a label (of now for new, of a day ago for resolved) and few series, so a month
+    of it is cheap. On the relevant and the image series this panel took 40 seconds on a real cluster (2027-01-01).
+    Days from before the exporter served findings have no bar."""
+    # offset only applies to a selector: compare the findings themselves, now and a day ago.
+    finding = f'kubescape_workload_finding{{{C}, {NS}, {WL}, cve=~"$cve"}}'
+    finding_f = finding.replace("}", ', severity=~"$severity"}')
 
-    def sev(ago=False):
-        img = f'kubescape_image_vulnerability{{{C}, severity=~"$severity"}}'
-        return f"count by (cve) ({f'max_over_time({img}[{WINDOW}] offset 1d)' if ago else img})"
+    # A window a day ago as the baseline (WINDOW; a scrape gap would otherwise mark every CVE new or resolved).
+    def cves(selector, ago=False):
+        return f"count by (cve) ({f'max_over_time({selector}[{WINDOW}] offset 1d)' if ago else selector})"
+    now, ago = cves(finding), cves(finding, ago=True)
     # Only against a baseline: without data a day ago (the first day) everything would be new, and without data now
     # (exporter down) everything resolved. barAlignment puts new left of the day and resolved right of it.
-    series = (("A", "new", f"count(({now} unless {ago}) and on (cve) {sev()}) and on () count({ago})", AMBER, -1),
-              ("B", "resolved", f"count(({ago} unless {now}) and on (cve) {sev(ago=True)}) and on () count({now})",
-               FIX_C, 1))
+    series = (("A", "new", f"count({cves(finding_f)} unless {ago}) and on () count({ago})", AMBER, -1),
+              ("B", "resolved", f"count({cves(finding_f, ago=True)} unless {now}) and on () count({now})", FIX_C, 1))
     p = trend_panel("New and resolved per day", "Unique loaded CVEs that appeared (orange) or disappeared (green) in "
                     "the selected workloads, per day. New: after a rescan with a newer Grype database or a new image; "
-                    "resolved: after an update or when a workload is gone. Only days with data the day before.",
+                    "resolved: after an update or when a workload is gone. Only days with data the day before, and "
+                    "none from before the exporter served findings.",
                     [dict(target(r, e, n, instant=False), interval="1d") for r, n, e, _, _ in series],
                     [by(n, {"id": "color", "value": {"mode": "fixed", "fixedColor": c}},
                         {"id": "custom.barAlignment", "value": al}) for _, n, _, c, al in series], bars=True)
