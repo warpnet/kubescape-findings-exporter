@@ -141,9 +141,10 @@ selection (a namespace, workload, image or CVE): without one the CVE lists stay 
 Changes tab does not follow Show: it compares loaded CVEs. **Severity** (critical, high, medium; multi-select)
 narrows every CVE panel; the verdict
 and the to-do list follow the alerts and ignore it, the image and the CVE filter. The **Posture** link at the top opens
-the Posture dashboard for the same cluster and namespaces. **Time picker**: every tab shows the state at the end of the
-time range (instant queries), so pick an end in the past to see the dashboard as it was then, as far back as Prometheus
-keeps data (30 days at most). The verdict then starts with "as of <time> UTC", so a screenshot of an old state is not
+the Posture dashboard for the same cluster and namespaces, with its own time range. **Time picker**: every tab shows
+the state at the end of the time range (instant queries) and nothing reads the range itself, so the default is "now to
+now". Pick an end in the past to see the dashboard as it was then, as far back as Prometheus keeps data (30 days at
+most). The verdict then starts with "as of <time> UTC", so a screenshot of an old state is not
 taken for the current one. Links between tabs keep the range. The trend panels on Trends and data always show the last
 30 days up to now. Names (CVE, workload, namespace, image) are plain text with a Grafana data link, so the column filter
 and sorting work on them; columns with chips or bars have no column filter. Severity colours follow Kubescape's Headlamp
