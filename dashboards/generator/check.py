@@ -80,7 +80,9 @@ def check(path):
         bad.append("time picker hidden")
     # A hidden variable set by links stays in the URL and narrows tables under filters that say otherwise
     # (DESIGN.md "Big numbers"): narrow a table with its column filters instead.
-    hidden_vars = [v["spec"]["name"] for v in d["spec"]["variables"] if v["spec"].get("hide") == "hideVariable"]
+    # One that is not in the URL narrows nothing: it only shows or hides a tab.
+    hidden_vars = [v["spec"]["name"] for v in d["spec"]["variables"]
+                   if v["spec"].get("hide") == "hideVariable" and not v["spec"].get("skipUrlSync")]
     if hidden_vars:
         bad.append(f"hidden variables {hidden_vars}: use column filters instead")
     ps = panels(d)
