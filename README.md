@@ -142,7 +142,7 @@ persistence:
 ```
 
 With a term set, every finding gets a deadline in `kubescape_workload_finding_due_timestamp_seconds`, the dashboard
-shows it in the Due column and `VulnerabilityRelevantOverdue` fires when it has passed.
+gets an SLA tab that lists them and `VulnerabilityRelevantOverdue` fires when it has passed.
 
 - The severity terms count from the day the CVE was published, the exploited term from the day CISA or ENISA listed
   it (the earliest of the two). They run whether a fix exists or not; the `fixable` label of the finding tells the

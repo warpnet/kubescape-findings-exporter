@@ -13,8 +13,9 @@ q() { jq -r "$1" $D; }
 eq() { [ "$(q "$1")" = "$2" ] && ok "$3" || bad "$3 (got $(q "$1"))"; }
 eq '[.apiVersion, .metadata.name, .spec.title] | join("|")' "dashboard.grafana.app/v2|kubescape-vulnerabilities|Vulnerabilities" "v2, name, title"
 eq '[.spec.layout.kind, (.spec.layout.spec.tabs | map(.spec.title) | join(","))] | join("|")' \
-  "TabsLayout|Overview,Changes,Workloads,CVEs,Images,Upgrades,Exposure,Trends and data" "tabs in order"
-eq '[.spec.variables[].spec.name] | join(",")' "cluster,namespace,workload,image,cve,severity,show,since" "variables in order"
+  "TabsLayout|Overview,Changes,Workloads,CVEs,Images,Upgrades,Exposure,SLA,Trends and data" "tabs in order"
+eq '[.spec.variables[].spec.name] | join(",")' "cluster,namespace,workload,image,cve,severity,show,since,has_sla" \
+  "variables in order"
 eq '.spec.variables[] | select(.spec.name=="cluster") | [.spec.multi, .spec.includeAll, .spec.current.value] | map(tostring) | join(",")' "false,false," "cluster: single, no default"
 eq '[.spec.variables[] | select(.spec.name|test("^(namespace|workload|image|cve)$")) | [.kind, .spec.multi, .spec.includeAll, .spec.allValue] | map(tostring) | join(",")] | unique | join(";")' "QueryVariable,true,true,.*" "namespace/workload/image/cve: multi + All .*"
 eq '.spec.variables[] | select(.spec.name=="show") | [.kind, .spec.query, .spec.current.value] | join(",")' "CustomVariable,loaded : relevant,all,relevant" "show: custom loaded (value relevant),all default relevant"

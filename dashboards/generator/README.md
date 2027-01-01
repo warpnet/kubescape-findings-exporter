@@ -39,7 +39,8 @@ Use the `lib` version in anything new.
 - Variables: `cluster` first, from `label_values(<the dashboard's own metric>, cluster)` so only clusters with data
   are offered, single value without a default. Then `namespace`, `workload` and the rest (multi-value, All = `.*`).
   Prefer column filters to hidden variables: a hidden variable stays in the URL, follows the user to other tabs and
-  narrows a table nobody sees narrowed. `check.py` fails on a hidden variable.
+  narrows a table nobody sees narrowed. `check.py` fails on a hidden variable, unless it is kept out of the URL
+  (`skipUrlSync`): such a one narrows nothing and only shows or hides a tab.
 - Datasource: `prometheus`. Every query on exporter series filters on `cluster="$cluster"`; a panel over all
   clusters says so with `cluster=~".+"`.
 - Keep queries cheap. Instant queries everywhere except trend panels; long ranges and large joins come from the
@@ -149,10 +150,11 @@ and sorting work on them; columns with chips or bars have no column filter. Seve
 plugin: critical purple, high red, medium orange. A single severity is a coloured label (Grafana's pill cell, so its
 column filter works); counts per severity are one segmented bar, solid for loaded CVEs and tinted for all. Red, amber
 and green elsewhere are status (verdict, KEV, EPSS), and exposure is blue. The numbers of each donut stand in a small
-panel next to it, in severity (or access) order: Grafana's own pie legend sorts by value. A KEV chip reads **KEV ·
-ransomware** when CISA knows ransomware campaigns use the CVE. KEV means known exploited: on CISA's KEV catalog or on
-ENISA's EUVD exploited list, which the exporter merges; "exploit data is old" in the verdict means the EPSS, KEV or
-EUVD feed is stale.
+panel next to it, in severity (or access) order: Grafana's own pie legend sorts by value. In counts and reasons KEV
+means known exploited: on CISA's KEV catalog or on ENISA's EUVD exploited list, which the exporter merges. The chip of
+one CVE names the list that has it: **KEV** (CISA), **EUVD** (ENISA) or **KEV · EUVD**, with **· ransomware** when
+CISA knows ransomware campaigns use the CVE. "Exploit data is old" in the verdict means the EPSS, KEV or EUVD feed is
+stale.
 
 - **Overview** (the landing tab, the daily check): the verdict follows the vulnerability alerts exactly (it reads
   `ALERTS`): red when a critical alert fires (a loaded KEV CVE or a loaded critical in a workload that can be reached
@@ -218,14 +220,9 @@ EUVD feed is stale.
   more, have a fix and are in an exposed workload (any severity, exploitable or not). Below, one row per CVE, KEV first,
   then EPSS, then severity (a Severity label before the ID), with KEV, EPSS, the fix per package (installed version →
   smallest fixed version above it, or "no fix"; two packages, then +N more), the number of workloads that load it, the
-  most open exposure and a link to the advisory (NVD, GitHub, Go, osv.dev for the rest). Age is the days since the CVE
-  was published (`kubescape_cve_published_timestamp_seconds`), Fix seen the days since the exporter first saw a fix
-  (`kubescape_cve_fix_seen_timestamp_seconds`, only with its cache volume) and Due the time left until, or over, the
-  earliest SLA deadline of the selected workloads (`kubescape_workload_finding_due_timestamp_seconds`, only with SLA
-  terms set on the exporter); each is empty when the exporter does not serve it. The verdict and "To do today" on
-  the Overview tab count `VulnerabilityRelevantOverdue` like the other vulnerability alerts, the latter with an
-  "overdue" chip that says by how much. On the Changes tab a CVE whose deadline passed since the comparison moment
-  has the reason "past SLA deadline", also when nothing else about it changed. The CVE lists on Workloads and
+  most open exposure and a link to the advisory (NVD, GitHub, Go, osv.dev for the rest). Published is the day the CVE
+  was published (`kubescape_cve_published_timestamp_seconds`), as day-month-year: a date says more than a number of
+  days. It is empty while the exporter has not looked it up. The CVE lists on Workloads and
   Images show the fix the same way. At the bottom, where the selected CVE is loaded (one row per CVE and container when
   every CVE is selected), in the same columns as the Workloads table; the image links to the Images tab.
 - **Images**: one row per running image with loaded and all CVEs as severity bars; below, for the selected image, the
@@ -248,6 +245,16 @@ EUVD feed is stale.
   Workloads table (access, entry points, loaded CVEs as severity bars, KEV, EPSS, Fixable), KEV first, then loaded
   criticals, then the most open access; last, every entry point (route, Ingress or LoadBalancer/NodePort Service), with
   the hostname linking to the site.
+- **SLA**: only on a cluster whose exporter has SLA terms (a hidden variable, `has_sla`, is the cluster's name when
+  the exporter serves `kubescape_workload_finding_due_timestamp_seconds`, and Grafana shows the tab by it): without
+  terms the columns would take room from everyone who does not use them. Three numbers (overdue in red, due within
+  7 days in orange, on track in green) and one row per loaded CVE of a running workload container with a deadline,
+  the most overdue first: the status, the time over or left, the deadline, the term that set it, the day the CVE
+  was published and the day the exporter first saw a fix (`kubescape_cve_fix_seen_timestamp_seconds`, only with its
+  cache volume; it does not move the deadline). It follows the filters at the top. The verdict and "To do today" on
+  the Overview tab count `VulnerabilityRelevantOverdue` like the other vulnerability alerts, the latter with an
+  "overdue" chip that says by how much. On the Changes tab a CVE whose deadline passed since the comparison moment
+  has the reason "past SLA deadline", also when nothing else about it changed.
 - **Trends and data**: the age of the data (EPSS and KEV data, the exporter's last list, the daily scan, the feed
   downloads) as coloured numbers, red once the matching health alert fires, with the threshold under each, and the
   number of running images without any scan (red above 0, listed on the Images tab). Below, the loaded CVEs per day as

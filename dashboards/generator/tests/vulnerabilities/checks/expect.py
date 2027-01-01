@@ -8,6 +8,7 @@ EXPECT maps (panel title, cluster, show[, ((var, value), ...)]) to a Spec:
 """
 import html
 import re
+import time
 from dataclasses import dataclass, field
 
 ANY = object()
@@ -45,6 +46,23 @@ class Lacks(Has):
     """None of the parts in the text."""
     def ok(self, text, raw):
         return not any(p in text for p in self.parts)
+
+
+class Ago(Has):
+    """A time in milliseconds that is this many days ago, within an hour (the scenario is made when the stack
+    starts)."""
+    def __init__(self, days):
+        self.days = days
+        self.parts = (days,)
+
+    def ok(self, text_, raw):
+        try:
+            return abs(time.time() - float(raw) / 1000 - self.days * 86400) <= 3600
+        except ValueError:
+            return False
+
+    def __repr__(self):
+        return f"Ago({self.days}d)"
 
 
 class Near(Has):
@@ -187,7 +205,7 @@ EXPECT = {
     ("Verdict", "lab", "relevant", (("__k", "catlink"),)): Spec(["Verdict"], [(Raw(
         "dtab=workloads", "var-namespace=litellm&var-workload=litellm\">1 exposed with a KEV CVE"),)]),
     ("To do today", "lab", "relevant"): Spec(["Workload", "Container", "Why", "CVEs"], [
-        ("litellm/litellm", "litellm", Has("KEV · ransomware", "EPSS 93%", "public", "fixable critical"),
+        ("litellm/litellm", "litellm", Has("KEV · EUVD · ransomware", "EPSS 93%", "public", "fixable critical"),
          "CVE-2026-1001 · +3 more"),
         ("monitoring/alloy", "alloy", Has("EPSS 20%", "fixable critical", "critical without fix"),
          "CVE-2026-3002 · +2 more")]),
@@ -250,7 +268,8 @@ EXPECT = {
         ("litellm/litellm", "HTTPRoute", "gateway/public", "llm.apps.lab.example", "public"),
         ("keycloak/keycloak", "HTTPRoute", "gateway/internal", "sso.apps.lab.example", "restricted")]),
     ("CVEs of the selected workloads", "lab", "relevant"): Spec(["CVE", "Fix", "EPSS", "Context"], [
-        ("CVE-2026-1001", "golang.org/x/net 0.38.0 → 0.45.0", "0.93", Has("KEV · ransomware"))] + [(ANY, ANY, ANY, ANY)] * 7),
+        ("CVE-2026-1001", "golang.org/x/net 0.38.0 → 0.45.0", "0.93",
+         Has("KEV · EUVD · ransomware"))] + [(ANY, ANY, ANY, ANY)] * 7),
     # Other id schemes link to osv.dev, not to an NVD 404.
     ("CVEs", "lab", "all", (("cve", "CVE-2026-1111"),)): Spec(["Advisory"], [
         (Raw('href="https://nvd.nist.gov/vuln/detail/CVE-2026-1111"'),)]),
@@ -384,32 +403,47 @@ EXPECT = {
     ("CVEs", "lab", "relevant", (("cve", "GHSA-r7q2-aaaa-bbbb"),)): Spec(["Advisory"], [
         (Raw('href="https://github.com/advisories/GHSA-r7q2-aaaa-bbbb"'),)]),
     # KEV, EPSS, Fix and Exposure in their own columns, like Workloads; severity as a stripe in the CVE cell.
-    # KEV · ransomware: CISA knows ransomware campaigns use it.
+    # The chip names the lists that have the CVE (KEV: CISA's catalog, EUVD: ENISA's list); ransomware: CISA knows
+    # ransomware campaigns use it.
     ("CVEs", "lab", "relevant", (("cve", "CVE-2026-1001"),)): Spec(
         ["CVE", "Advisory", "KEV", "EPSS", "Fix", "Workloads", "Exposure"], [
-            ("CVE-2026-1001", Raw("https://nvd.nist.gov/vuln/detail/CVE-2026-1001"), "KEV · ransomware", "0.93",
-             "golang.org/x/net 0.38.0 → 0.45.0", 1, "public")]),
+            ("CVE-2026-1001", Raw("https://nvd.nist.gov/vuln/detail/CVE-2026-1001"), "KEV · EUVD · ransomware",
+             "0.93", "golang.org/x/net 0.38.0 → 0.45.0", 1, "public")]),
     # Fix: per package the installed version, an arrow and the smallest fixed version above it; "no fix" without one.
     ("CVEs", "lab", "relevant", (("cve", "CVE-2026-3001"),)): Spec(["CVE", "Fix", "Exposure"], [
         ("CVE-2026-3001", "stdlib go1.24.4 → 1.24.9", "internal")]),
     ("CVEs", "lab", "relevant", (("cve", "CVE-2026-3003"),)): Spec(["Fix"], [("busybox 1.36.1 no fix",)]),
-    # Age: days since publication; Fix seen: days since the exporter first saw a fix; Due: only with SLA terms.
-    ("CVEs", "sla", "relevant"): Spec(["CVE", "age", "fixseen", "Due"], [("CVE-2026-2102", 40, 5, "26d overdue")]),
-    ("CVEs", "sla", "relevant", (("__k", "red"),)): Spec(["Due"], [(Raw("#E02F44"),)]),
-    ("CVEs", "lab", "relevant", (("cve", "CVE-2026-1001"), ("__k", "dates"))): Spec(["CVE", "age", "fixseen", "Due"], [
-        ("CVE-2026-1001", 40, 5, "")]),
-    # No fix: nothing seen. A high CVE with half a day left of lab's term, and one half a day over it.
-    ("CVEs", "lab", "relevant", (("cve", "GHSA-r7q2-aaaa-bbbb"), ("__k", "dates"))): Spec(["age", "fixseen", "Due"], [
-        (10, "", "11h left")]),
-    ("CVEs", "lab", "relevant", (("cve", "CVE-2026-3002"), ("__k", "dates"))): Spec(["age", "Due"], [
-        (11, "12h overdue")]),
-    # No publication date yet: no age and no deadline.
-    ("CVEs", "lab", "relevant", (("cve", "CVE-2026-3003"), ("__k", "dates"))): Spec(["age", "fixseen", "Due"], [
-        ("", "", "")]),
+    # Published: the day the CVE was published, as a time the table shows as a date. The deadlines are on the SLA tab.
+    ("CVEs", "sla", "relevant"): Spec(["CVE", "published"], [("CVE-2026-2102", Ago(40))]),
+    ("CVEs", "lab", "relevant", (("cve", "CVE-2026-1001"), ("__k", "dates"))): Spec(["CVE", "published"], [
+        ("CVE-2026-1001", Ago(40))]),
+    # No publication date yet: empty.
+    ("CVEs", "lab", "relevant", (("cve", "CVE-2026-3003"), ("__k", "dates"))): Spec(["published"], [("",)]),
     # A deadline that passed long before the comparison moment is no change.
     ("Changes", "sla", "relevant"): Spec(["CVE"], []),
-    # An exporter that knows no dates: every row is there, the columns are empty.
-    ("CVEs", "tool", "relevant"): Spec(["CVE", "age", "fixseen", "Due"], [("CVE-2026-2102", "", "", "")]),
+    # An exporter that knows no dates: every row is there, the column is empty.
+    ("CVEs", "tool", "relevant"): Spec(["CVE", "published"], [("CVE-2026-2102", "")]),
+    # --- SLA ---
+    # sla: keycloak's high CVE, published 40 days ago, is 26 days past its 14 days: red, and first.
+    ("SLA summary", "sla", "relevant"): Spec(["Summary"], [(Has("1 overdue", "0 due within 7 days", "0 on track"),)]),
+    ("SLA deadlines", "sla", "relevant"): Spec(
+        ["Status", "Time", "deadline", "Term", "Severity", "Workload", "Container", "CVE", "published", "fixseen"], [
+            ("overdue", "26d over", Ago(26), "high", "high", "keycloak/keycloak", "keycloak", "CVE-2026-2102", Ago(40),
+             Ago(5))]),
+    ("SLA deadlines", "sla", "relevant", (("__k", "red"),)): Spec(["Time"], [(Raw("#E02F44"),)]),
+    # lab: a term for high CVEs only. alloy's is half a day over it, the others have half a day left: orange.
+    ("SLA summary", "lab", "relevant"): Spec(["Summary"], [(Has("1 overdue", "3 due within 7 days", "0 on track"),)]),
+    ("SLA deadlines", "lab", "relevant"): Spec(["Status", "Time", "Term", "Workload", "CVE"], [
+        ("overdue", "12h over", "high", "monitoring/alloy", "CVE-2026-3002"),
+        ("due soon", "11h left", "high", ANY, ANY), ("due soon", "11h left", "high", ANY, ANY),
+        ("due soon", "11h left", "high", ANY, ANY)]),
+    # The Severity filter narrows it: lab has no deadline for a critical CVE.
+    ("SLA deadlines", "lab", "relevant", (("severity", "critical"),)): Spec(["CVE"], []),
+    # tool: an exporter without SLA terms. The tab is hidden there (a hidden variable, checked in a browser); opened
+    # through a link it says why it is empty.
+    ("SLA summary", "tool", "relevant"): Spec(["Summary"], [
+        (Has("No finding in this selection has an SLA deadline"),)]),
+    ("SLA deadlines", "tool", "relevant"): Spec(["CVE"], []),
     # Name columns are plain text (data links), so the column filter shows IDs; severity is its own stripe column.
     ("CVEs", "lab", "relevant", (("cve", "CVE-2026-2102"),)): Spec(["sev", "CVE"], [("high", "CVE-2026-2102")]),
     ("CVEs by severity", "lab", "relevant"): Spec(["Critical", "High", "Medium"], [(3, 4, 1)]),
