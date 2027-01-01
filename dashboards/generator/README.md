@@ -226,19 +226,21 @@ stale.
   days. It is empty while the exporter has not looked it up. The CVE lists on Workloads and
   Images show the fix the same way. At the bottom, where the selected CVE is loaded (one row per CVE and container when
   every CVE is selected), in the same columns as the Workloads table; the image links to the Images tab.
-- **Images**: one row per running image with loaded and all CVEs as severity bars; below, for the selected image, the
+- **Images**: one row per running image with loaded and all CVEs as severity bars and how many CVEs have a fix
+  (following Show: of the loaded CVEs, or of all); below, for the selected image, the
   package upgrades that fix its CVEs (each with the lowest version that fixes all CVEs of that package) and every
   finding (following Show; with Show all a `loaded` chip marks the loaded ones). Last, the running containers whose
   image Kubescape has not scanned at all: nothing else on the dashboard counts them.
 - **Upgrades**: at the top the CVEs of the selection with a fix per severity (donut) and the fix coverage: how many have
   a fix, how many KEV CVEs have one, how many package bumps (in how many images) that takes, and how many criticals have
   no fix. Below, one row per bump (following Show): the fix block (installed → lowest version that fixes all CVEs of
-  that package), the CVEs it clears as severity bars (loaded and all), KEV, EPSS (the highest of those CVEs), exposure
-  and workloads, KEV first, then loaded criticals. Then "By package": the same bumps per package over all images (Go
-  stdlib, golang.org/x/net), with the number of images and workloads and the highest of the per-image fixed versions, so
-  one dependency or base image bump that fixes many images stands out. Last, the critical and high CVEs without a fix
-  (mitigate instead), with their context, exposure and first workload. The Images tab shows the same upgrades table for
-  the selected image.
+  that package), the CVEs it clears as severity bars (loaded and all), KEV, EPSS (the highest of those CVEs; both
+  following Show like the rows, so with Show all a bump that only clears a CVE nothing loads still says it is
+  exploited), exposure and workloads, KEV first, then loaded criticals. Then "By package": the same bumps per package
+  over all images (Go stdlib, golang.org/x/net), with the number of images and workloads and the highest of the
+  per-image fixed versions, so one dependency or base image bump that fixes many images stands out. Last, the critical
+  and high CVEs without a fix (mitigate instead), with their context, exposure and first workload. The Images tab shows
+  the same upgrades table for the selected image.
 - **Exposure**: at the top the exposed workloads by access (donut; **public**: the load balancer has no source IP
   filter; **restricted**: it has one, the internal gateways; **unknown**: a NodePort, or no load balancer found) and the
   risk behind the entry points: how many workloads are exposed, and how many of those load a KEV CVE, a critical or a
