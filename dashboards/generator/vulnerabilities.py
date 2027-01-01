@@ -704,13 +704,18 @@ SHIELD_OK_SMALL = shield("M9 12l2 2l4 -4", FIX_C, 16)
 
 def exposure_card():
     w, refs = with_views("al", "alp", "h", "x")
-    s = f"""{w}, c AS (SELECT {alert_count(*EXPOSED_ALERTS)} AS n FROM al),
+    exposed = ", ".join(lit(f"VulnerabilityRelevant{n}") for n in EXPOSED_ALERTS)
+    # The colour is that of the heaviest alert that fires, like the verdict: a user can lower an alert to a warning.
+    s = f"""{w}, c AS (SELECT {alert_count(*EXPOSED_ALERTS)} AS n, (SELECT COUNT(*) FROM al
+    WHERE alertname IN ({exposed}) AND severity = 'critical') AS crit, (SELECT COUNT(*) FROM al
+    WHERE alertname IN ({exposed}) AND severity = 'warning') AS warn FROM al),
 cp AS (SELECT {alert_count(*EXPOSED_ALERTS)} AS pn FROM alp),
 m AS (SELECT COUNT(DISTINCT CONCAT(namespace, '/', workload)) AS m FROM x),
-v AS (SELECT c.n, cp.pn, m.m, CASE WHEN (SELECT COUNT(*) FROM h WHERE alertname IN {STALE_ALERTS}) > 0
+v AS (SELECT c.n, c.crit, c.warn, cp.pn, m.m, CASE WHEN (SELECT COUNT(*) FROM h WHERE alertname IN {STALE_ALERTS}) > 0
     OR (SELECT __value__ FROM LS) < 0 THEN 1 ELSE 0 END AS unknown FROM c, cp, m)
 SELECT {banner(
-        f"CASE WHEN unknown = 1 THEN '{NEUTRAL}' WHEN n > 0 THEN '{RED}' WHEN pn > 0 THEN '{NEUTRAL}' "
+        f"CASE WHEN unknown = 1 THEN '{NEUTRAL}' WHEN crit > 0 THEN '{RED}' WHEN warn > 0 THEN '{AMBER}' "
+        f"WHEN n > 0 OR pn > 0 THEN '{NEUTRAL}' "
         f"ELSE '{FIX_C}' END",
         f"CASE WHEN unknown = 1 THEN 'Unknown' WHEN n > 0 THEN CONCAT({lit(SHIELD_ALERT + 'Exposed: ')}, "
         + plural('n', ' workload', ' workloads') + f") WHEN pn > 0 THEN CONCAT({lit(SHIELD_ALERT + 'Exposure pending: ')}, "
@@ -723,9 +728,10 @@ SELECT {banner(
         "'no exposed workloads' ELSE CONCAT('no loaded critical or KEV CVE behind any of the ', "
         + plural('m', ' exposed workload', ' exposed workloads') + ") END")} AS Exposure
 FROM v"""
-    return table("Exposure status", "Can a loaded critical or KEV CVE be reached from outside the cluster? Red when "
-                 "one of the ...Public or ...Restricted alerts for a KEV or a critical CVE fires "
-                 "(VulnerabilityRelevantKEVPublic, ...KEVRestricted, ...CriticalPublic, ...CriticalRestricted), grey "
+    return table("Exposure status", "Can a loaded critical or KEV CVE be reached from outside the cluster? "
+                 "\"Exposed\" when one of the ...Public or ...Restricted alerts for a KEV or a critical CVE fires "
+                 "(VulnerabilityRelevantKEVPublic, ...KEVRestricted, ...CriticalPublic, ...CriticalRestricted), in "
+                 "the colour of the heaviest one: red for a critical alert, amber for a warning, grey for info. Grey "
                  "\"Exposure pending\" when one of them is pending (it fires after an hour if that stays so), green "
                  "when none; "
                  "the Exposure tab has the entry points. Follows Namespace and Workload only, like the verdict.", refs + FRESHNESS[:1]
@@ -1755,7 +1761,7 @@ t AS (SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN kev > 0 THEN 1 ELSE 0 END), 0
 a AS (SELECT COUNT(DISTINCT CONCAT(namespace, '/', workload)) AS n FROM w)
 SELECT CONCAT({row}, '<div style="font-size:12px;margin:8px 12px 0;color:',
   CASE WHEN t.n = 0 THEN '{FIX_C}">{SHIELD_OK_SMALL}No workload can be reached from outside the cluster.'
-  ELSE '{NEUTRAL}">A loaded KEV or critical behind an entry point fires a critical alert.' END, '</div>') AS Risk
+  ELSE '{NEUTRAL}">A loaded KEV or critical behind an entry point fires an alert.' END, '</div>') AS Risk
 FROM t, a"""
     return table("Risk behind the entry points", "Of the selected workloads: how many can be reached from outside "
                  "the cluster, and how many of those load a CVE on CISA's KEV catalog or ENISA's exploited list "
