@@ -212,8 +212,9 @@ stale.
 - **Workloads**: at the top the loaded CVEs of the selected workloads per severity (donut, with loaded of all next to
   it) and how they are reached; with all workloads selected that is the whole cluster. Below, every workload container
   riskiest first (by the same `priority` as the to-do list, then loaded criticals, exposure and loaded highs), with
-  loaded and all CVEs side by side as severity bars, the number of loaded KEV CVEs, the highest EPSS of its loaded CVEs
-  (orange from 10%) and how many loaded CVEs have a fix. An `init` chip marks an init container: it runs briefly at
+  loaded and all CVEs side by side as severity bars, the number of KEV CVEs, the highest EPSS (orange from 10%) and
+  how many CVEs have a fix. Those three follow Show, as the CVE list at the bottom: of the loaded CVEs, or of all in
+  the image. An `init` chip marks an init container: it runs briefly at
   start, so nothing of its image is loaded. At the bottom the CVEs of the selection, each with the smallest fixed
   version above the installed one; the image links to the Images tab, where you see how to fix it.
 - **CVEs**: at the top the CVEs of the selection per severity (donut) and how many are on KEV, have an EPSS of 10% or
