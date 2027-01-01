@@ -8,7 +8,10 @@ for tool in helm yq; do
   command -v $tool >/dev/null || { echo "rules.sh: needs $tool" >&2; exit 1; }
 done
 # --namespace: helm would otherwise take the namespace of the current kube context; gen_metrics.py uses kubescape.
+# The ...Restricted alerts are warnings here, so the tests also cover an alert with another severity than its default.
 helm template x "$ROOT/chart" --namespace kubescape --set prometheusRule.enabled=true \
+  --set prometheusRule.alerts.VulnerabilityRelevantCriticalRestricted.severity=warning \
+  --set prometheusRule.alerts.VulnerabilityRelevantKEVRestricted.severity=warning \
   | yq 'select(.kind == "PrometheusRule") | .spec
         | del(.groups[].rules[].for) | del(.groups[].rules[]."keep_firing_for")' > "$E/rules.yaml"
 for c in lab dev tool prod stage sla old rst big; do

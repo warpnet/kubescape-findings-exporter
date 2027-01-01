@@ -174,6 +174,12 @@ EXPECT = {
     ("To do today", "rst", "relevant", (("namespace", "litellm"),)): Spec(["Workload", "Why"], [
         ("litellm/litellm", Has("KEV · EUVD · ransomware", "restricted")),]),
     ("Exposure status", "lab", "all"): Spec(["Exposure"], [(Raw("#E02F44"),)]),
+    # The card takes the colour of the heaviest alert that fires: litellm only has the ...Restricted alerts, which
+    # are warnings in the test rules; the whole cluster also has a critical ...Public alert.
+    ("Exposure status", "rst", "relevant", (("namespace", "litellm"),)): Spec(["Exposure"], [
+        (Has("Exposed: 1 workload"),)]),
+    ("Exposure status", "rst", "all", (("namespace", "litellm"),)): Spec(["Exposure"], [(Raw("#FF9830"),)]),
+    ("Exposure status", "rst", "all"): Spec(["Exposure"], [(Raw("#E02F44"),)]),
     ("Exposure status", "dev", "relevant"): Spec(["Exposure"], [(Has("Not exposed", "no exposed workloads"),)]),
     ("Exposure status", "tool", "relevant"): Spec(["Exposure"], [(Has("No exposed risk", "1 exposed workload"),)]),
     ("Exposure status", "tool", "all"): Spec(["Exposure"], [(Raw("#56A64B"),)]),

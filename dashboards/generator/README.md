@@ -170,8 +170,9 @@ stale.
   a day of data. Every count per alert kind is a link to the Workloads tab with exactly those workloads selected; the
   since yesterday counts open the Changes tab with those workloads selected (Show and the other variables as set). That
   counts workloads, not CVEs: an alert also starts when a CVE gets on the KEV list or above 10% EPSS, becomes loaded or
-  the workload becomes exposed. Next to it "Exposure status": exposed or not, from the same alerts (grey "Exposure
-  pending" while an exposed alert is pending), and "All clusters": the verdict of every cluster that runs the exporter,
+  the workload becomes exposed. Next to it "Exposure status": exposed or not, from the same alerts, in the colour of
+  the heaviest one that fires (red critical, amber warning; grey "Exposure pending" while one is only pending), and
+  "All clusters": the verdict of every cluster that runs the exporter,
   whatever Cluster is set to (a grey "pending: N" chip when its alerts are only pending; click one to switch to it).
   Green means checked and nothing to do, never "nothing has fired yet". Then the funnel in columns (unique critical and
   high CVEs: in the running images, loaded, exploitable = KEV or EPSS ≥ 10%, exploitable and exposed; the last three
