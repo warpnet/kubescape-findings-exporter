@@ -136,8 +136,9 @@ Grafana v2 dashboard (Grafana 13) with tabs, modelled on Kubescape's Headlamp pl
 workload, image and CVE narrow every tab down, and clicking a workload, image or CVE sets that variable. **Loaded**
 (relevant, in Kubescape's words) means the vulnerable package is loaded at runtime; **Show** switches the CVE lists of
 Workloads, CVEs and Images between loaded and all CVEs of the image (its URL value stays `relevant`). Show all needs a
-selection (a namespace, workload, image or CVE): without one the CVE lists stay empty, the tiles say so and the Changes
-tab compares only loaded CVEs. **Severity** (critical, high, medium; multi-select) narrows every CVE panel; the verdict
+selection (a namespace, workload, image or CVE): without one the CVE lists stay empty and the tiles say so. The
+Changes tab does not follow Show: it compares loaded CVEs. **Severity** (critical, high, medium; multi-select)
+narrows every CVE panel; the verdict
 and the to-do list follow the alerts and ignore it, the image and the CVE filter. The **Posture** link at the top opens
 the Posture dashboard for the same cluster and namespaces. **Time picker**: every tab shows the state at the end of the
 time range (instant queries), so pick an end in the past to see the dashboard as it was then, as far back as Prometheus
@@ -180,8 +181,11 @@ EUVD feed is stale.
   CVEs of that package. The alerts link here with their workload selected. **fixable critical** means a fixed package
   version exists, not that the image has a release with it; **critical without fix** that none exists yet.
 - **Changes**: what changed in the loaded CVEs since **Compare with** (yesterday, last week or 4 weeks ago; 28 days
-  keeps the comparison inside Prometheus' 30 days) up to the end of the time range. It follows **Show**: loaded compares
-  the loaded CVEs only, all also the CVEs that are in the images but not loaded, so all never shows fewer. Becoming
+  keeps the comparison inside Prometheus' 30 days) up to the end of the time range. It compares the loaded
+  CVEs whatever **Show** is set to: Prometheus works out which findings (`kubescape_workload_finding`) differ between
+  the two moments, and only the CVEs of those are fetched from the images. What changed in CVEs that nothing loads is on
+  the CVEs tab (Show all, marked new). The comparison needs that series at the comparison moment: after an upgrade from
+  an exporter without it, the tab says "No data from ..." until the series is that old. Becoming
   loaded or no longer loaded in the same image only changes the **load status** (Change **now loaded** or **no longer
   loaded**): counted apart from new and resolved (a grey "load status changed" tile) and listed after the other changes,
   because a restarted pod loads much more at start (seen 2026-11-19: new requests made 54 CVEs read as new without a new
@@ -191,7 +195,6 @@ EUVD feed is stale.
   / **off KEV**, **EPSS ≥ 10%** / **EPSS < 10%**, **now critical** / **no longer critical** (a re-rating) and **fix
   available** for a CVE that was already loaded; **fixed** (no longer in the image), **workload gone**. A load status
   row has no reason of its own (the Change column says it; seen 2026-11-19: "now loaded" read three times on one row).
-  Under Show all a **not loaded** reason marks a CVE that is not loaded (or, resolved, was not); no chip means loaded.
   Exposure changes are rows per workload (**now exposed**, **no longer exposed**) listing the loaded critical and KEV
   CVEs they put within reach. A workload is matched without a trailing 12-hex revision hash: a Crossplane provider's
   deployment is named after its revision, and a new revision with the same image read as a new and a gone workload (seen
@@ -268,8 +271,9 @@ cells per panel, 2026-11-20). So the loaded CVEs come already joined with their 
 recording rule `kubescape:workload_vulnerability_relevant:joined` (`chart/files/rules.yaml`), each panel fetches only
 the columns it uses (`with_views(cols=...)`), the "all" counts use a reduced fact (`PVA`: digest, CVE, severity, fix)
 and the upgrade tables only the CVEs with a fix (`PVF`). Every image CVE (`PV`) is only fetched with Show all and a
-selection. The largest panel on that cluster was ~77,000 cells afterwards; the Changes tab reaches ~110,000 there once
-it has a day of history.
+selection. The largest panel on that cluster was ~77,000 cells afterwards. The Changes tab compared every CVE of the
+running images at both moments (168,000 cells and six seconds on a cluster with 11,000 image CVEs, 2027-01-02); it now
+fetches the findings of both moments and the image rows of the CVEs whose finding changed.
 
 ### Posture
 

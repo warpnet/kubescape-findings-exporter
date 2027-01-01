@@ -1,5 +1,6 @@
-"""Prints the synthetic scenario of one cluster (lab, dev, tool, prod, stage, sla or big) in Prometheus text format; a
-second argument "exporter" prints only kubescape-findings-exporter's series (lab's second scrape: an exporter restart), "baseline"
+"""Prints the synthetic scenario of one cluster (lab, dev, tool, prod, stage, sla, old or big) in Prometheus text
+format; a second argument "exporter" prints only kubescape-findings-exporter's series (lab's second scrape: an
+exporter restart), "baseline"
 prints the cluster's state a day ago as OpenMetrics with a sample every minute from now-26h to now-22h, for
 env/backfill.sh (lab: one case of every Changes reason; prod: the exporter only, a partial baseline). Each workload,
 CVE and comment below names the case it covers; checks/expect.py holds what the dashboard must show for it.
@@ -244,6 +245,10 @@ if baseline:  # the vulnerability alert redis had a day ago
 # those, not kube-state-metrics or recording rules).
 if len(sys.argv) > 2 and sys.argv[2] == "exporter":
     out = [line for line in out if line.startswith("kubescape_")]
+# old: tool's data, and a day ago an exporter from before kubescape_workload_finding: the Changes tab compares that
+# series, so it has nothing to compare with ("No data from ..."), and must not read every finding as new.
+if baseline and cluster == "old":
+    out = [line for line in out if not line.startswith("kubescape_workload_finding")]
 if baseline and cluster == "prod":  # prod a day ago: the exporter, but no kube-state-metrics (a partial baseline)
     out = [line for line in out if line.startswith("kubescape_cve_exporter_last_success")]
 out = list(dict.fromkeys(out))  # big: a CVE that several images share got its score and KEV listing once per image

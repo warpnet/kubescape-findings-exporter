@@ -820,7 +820,7 @@ def changed_today():
     """The alert-relevant rows of the Changes tab since yesterday (fixed at 1d, like the verdict's line), so the
     verdict's "+N new" and this list always tell the same story."""
     # Fixed at loaded, like the alerts it mirrors.
-    w, refs = change_rows("'1d'", True, "'relevant'")
+    w, refs = change_rows("'1d'", True)
     # The UNION sits in a CTE: at the top level Grafana takes ch for a query refId ("table not found").
     s = f"""{w}, m AS (SELECT (SELECT __value__ FROM CAB) AS ab, (SELECT __value__ FROM CNW) - 86400 AS bt),
 o AS (SELECT CASE ch.sevr WHEN 3 THEN 'critical' WHEN 2 THEN 'high' WHEN 1 THEN 'medium' ELSE '' END AS Severity,
@@ -1955,36 +1955,46 @@ def wk(expr):
 
 def change_facts(since):
     """Hidden queries for change_rows(): each fact now and at B (refId + B). Not filtered by image: a new image is
-    exactly what the comparison has to see. CV holds every CVE of the running images (~2700 rows on a small cluster)."""
-    rel = f'kubescape_workload_vulnerability_relevant{{{C}, {NS}, {WL}, cve=~"$cve"}}'
+    exactly what the comparison has to see. CV holds the image rows of the CVEs whose finding changed."""
     img = f'kubescape_image_vulnerability{{{C}, cve=~"$cve"}}'
-    img_f = img.replace("}", ', severity=~"$severity"}')
-    # Severity: a CVE whose severity matches now or at B, so a re-rating reads as a change, not as new or resolved.
-    # A filter only, so one instant at B is enough (an hour-long window over every image series cost 20 times more).
-    sev = f"({img_f} or {img_f} offset {since})"
-    on_wl = "and on (cluster, namespace, workload, container, digest)"
     by_ctr = "unless on (cluster, namespace, workload, container)"
     rel_all = f"kubescape_workload_vulnerability_relevant{{{C}, {NS}, {WL}}}"
-    # CV is every CVE of the running images (9,000 rows, close to the SQL input limit on its own). With Show loaded
-    # the rows only need the CVEs that are loaded somewhere at one of the two moments: the SQL drops what neither side
-    # has loaded in that container. With Show all only with a selection (ALL_SHOWN), like the other lists.
-    # The same set of CVEs for both moments, and worked out on the CVE alone, so the image series are read once per
-    # moment plus four instants for this filter. Selecting per side (the loaded digest and CVE there, the CVE anywhere
-    # on the other side) read them nine times per moment, three of those over the window at B, and Grafana
-    # runs a panel's queries one after another: the comparison panels took ten seconds on a real cluster (2026-12-30).
-    cves = (f"({sev} and on (cluster, cve) ({rel_all} or {at_b(rel_all, since)})) or ({sev} {ALL_SHOWN})")
+    # Which CVEs changed is worked out here, on the finding series: one series per loaded CVE of a running container,
+    # with the labels a change is made of. A finding that is at one moment and not, with the same labels, at the
+    # other is new, gone or changed; only the CVEs of those (and of a deadline that passed since B) go to the SQL,
+    # which says what changed and why. Reading every CVE of the running images at both moments took six seconds on a
+    # real cluster and 168,000 input cells, above Grafana's default limit (2027-01-02: 8,400 rows per moment, where
+    # 5 findings differed).
+    # exposed is in the comparison for the exposure rows: they list the loaded CVEs of a workload that became
+    # exposed. priority follows from the other labels and digest is left out: the same CVE in a new image is no
+    # change.
+    # Severity: a finding whose severity matches now or at B, so a re-rating reads as a change, not as new or gone.
+    finding = f'kubescape_workload_finding{{{C}, {NS}, {WL}, cve=~"$cve"}}'
+    finding_f = finding.replace("}", ', severity=~"$severity"}')
+    # On the workload as it is named: a renamed revision (wk) only adds its CVEs to what the SQL looks at.
+    same = "cluster, namespace, workload, container, cve, severity, kev, epss_high, fixable, exposed"
+    f_now, f_b = finding, at_b(finding, since)
+    due = f'kubescape_workload_finding_due_timestamp_seconds{{{C}, {NS}, {WL}, cve=~"$cve"}}'
+    periods = {"1d": 86400, "7d": 604800, "28d": 2419200}
+    passed = " or ".join(
+        f"({due} >= time() - {seconds}"
+        + (f" and on () {_vars_are([(since, text)])})" if since.startswith("$") else ")")
+        for text, seconds in periods.items() if since.startswith("$") or text == since)
+    changed = (f"count by (cluster, cve) (({f_now} unless on ({same}) {f_b}) or ({f_b} unless on ({same}) {f_now}) "
+               f"or (({passed}) and {due} < time())) "
+               f"and on (cluster, cve) ({finding_f} or {at_b(finding_f, since)})")
     pairs = [
-        # Loaded CVEs, for the digest the container ran at that moment (storage keeps scans of earlier images).
+        # Loaded CVEs: the findings (the exporter leaves out the scans of earlier images that storage keeps).
         # At B: not for containers whose current image has no relevancy data yet (the node-agent has not seen it
         # load anything): their CVEs of B would read "not loaded" while nothing is known.
         # ponytail: an image that loads no CVE at all looks the same.
-        ("CR", CH_KEY, rel, lambda b: f"{on_wl} {wld(b, since)}" + (
-            f" {by_ctr} ({WLD_NI} unless on (cluster, namespace, workload, container, digest) {rel_all})" if b else "")),
+        ("CR", CH_KEY, finding, lambda b: (
+            f"{by_ctr} ({WLD_NI} unless on (cluster, namespace, workload, container, digest) {rel_all})" if b else "")),
         # At B: not for containers whose current image has no scan yet: all their CVEs of B would read "fixed".
         ("CW", ("namespace", "workload", "wk", "container", "digest"), None,
          lambda b: f" {by_ctr} ({WLD_NI} unless on (cluster, digest) kubescape_image_info{{{C}}})" if b else ""),
         ("CV", ("digest", "cve", "package", "version", "severity", "fix_state", "fixed_version"), img,
-         lambda b: f"and on (cluster, cve) ({cves}) and on (cluster, digest) {wld(b, since)}"),
+         lambda b: f"and on (cluster, cve) ({changed}) and on (cluster, digest) {wld(b, since)}"),
         ("CK", ("cve",), f'kubescape_cve_kev{{{C}, cve=~"$cve"}}', lambda b: ""),
         ("CE", ("cve",), f'kubescape_cve_epss_score{{{C}, cve=~"$cve"}}', lambda b: ""),
         ("CX", ("namespace", "workload", "access"), f"kubescape_workload_exposure_info{{{C}, {NS}, {WL}}}",
@@ -2005,9 +2015,14 @@ def change_facts(since):
                 "hide": True})
     last = f"kubescape_cve_exporter_last_success_timestamp_seconds{{{C}}}"
     # CAB > 0: the exporter and kube-state-metrics had data at B and the exporter has data now; without one of them
-    # every row would read new workload, or fixed.
+    # every row would read new workload, or fixed. And the exporter served findings at B: one from before that
+    # series has nothing to compare with, and every finding would read new.
+    # ponytail: a cluster that loaded no CVE at all at B reads "no data" too; count the exporter's build if that
+    # ever matters.
     ksm = f"kube_pod_container_info{{{C}}}"
-    return out + [scalar("CAB", f"count({at_b(last, since)}) and count({at_b(ksm, since)}) and count({last})"),
+    had = at_b(f"kubescape_workload_finding{{{C}}}", since)
+    return out + [scalar("CAB", f"count({at_b(last, since)}) and count({at_b(ksm, since)}) and count({last}) "
+                                f"and count({had})"),
                   scalar("CNW", "vector(time())")]
 
 
@@ -2043,15 +2058,15 @@ def _exploitable(t, k, e):
     return f"({t}.sevr = 3 OR {k}.cve IS NOT NULL OR COALESCE({e}.epss, 0) >= {EPSS_MIN})"
 
 
-def change_rows(since_sql, alert_only, show_sql="'$show'"):
-    """WITH clause (ending in CTE ch) and targets: one row per changed workload container and CVE (every CVE of its
-    image(s); with Show loaded only those loaded now or at B) or exposure change. ch columns: namespace, workload,
-    container, cve, package, sevr, np (packages), kind (new/attr/resolved/exposure), why (REASONS index), kv/ep/sv
-    (KEV, EPSS, severity: 1 up, 2 down), od (its SLA deadline passed since B), alert, grp (sort group), expl (newly
-    exploitable), fixav, version, fix, fv,
-    note (exposure: the loaded critical and KEV CVEs), l1/l0 (loaded now / at B). Becoming loaded is new and no longer
-    loaded is resolved with either Show, so Show all is always Show loaded plus the not-loaded CVEs. No rows without data at B (CAB). The chips are
-    named by reason_text() (pills in Grafana)."""
+def change_rows(since_sql, alert_only):
+    """WITH clause (ending in CTE ch) and targets: one row per changed workload container and CVE (of the CVEs
+    change_facts() found a changed finding for; only those loaded now or at B) or exposure change. ch columns:
+    namespace, workload, container, cve, package, sevr, np (packages), kind (new/attr/resolved/exposure), why
+    (REASONS index), kv/ep/sv (KEV, EPSS, severity: 1 up, 2 down), od (its SLA deadline passed since B), alert, grp
+    (sort group), expl (newly exploitable), fixav, version, fix, fv, note (exposure: the loaded critical and KEV
+    CVEs), l1/l0 (loaded now / at B). Becoming loaded is new and no longer loaded is resolved. Loaded CVEs only,
+    whatever Show is set to. No rows without data at B (CAB). The chips are named by reason_text() (pills in
+    Grafana)."""
     cols = "namespace, workload, container, cve, package, sevr, np"
     s = f"""WITH wno AS (SELECT DISTINCT namespace, workload, wk, container, digest FROM CW WHERE __value__ >= 0),
 wbe AS (SELECT DISTINCT namespace, workload, wk, container, digest FROM CWB WHERE __value__ >= 0),
@@ -2070,7 +2085,7 @@ nr AS (SELECT nk.*, CASE WHEN nk.ran = 1 THEN 9 WHEN sc.container IS NOT NULL TH
   FROM nk LEFT JOIN bk ON {_keys("nk", "bk")}
   LEFT JOIN (SELECT DISTINCT namespace, wk, container FROM wbe) AS sc ON sc.namespace = nk.namespace
     AND sc.wk = nk.wk AND sc.container = nk.container
-  WHERE bk.cve IS NULL AND ({show_sql} = 'all' OR nk.ld = 1)),
+  WHERE bk.cve IS NULL AND nk.ld = 1),
 at AS (SELECT nk.*, bk.ld AS lb, CASE WHEN nk.ld = 1 AND bk.ld = 0 THEN 1 WHEN nk.ld = 0 AND bk.ld = 1 THEN 2 ELSE 0
       END AS lc,
     CASE WHEN kn.cve IS NOT NULL AND kb.cve IS NULL THEN 1 WHEN kn.cve IS NULL AND kb.cve IS NOT NULL THEN 2 ELSE 0
@@ -2087,7 +2102,7 @@ rr AS (SELECT bk.*, CASE WHEN wc.container IS NULL THEN 6 ELSE 4 END AS why
   FROM bk LEFT JOIN nk ON {_keys("bk", "nk")}
   LEFT JOIN (SELECT DISTINCT namespace, wk, container FROM wno) AS wc ON wc.namespace = bk.namespace
     AND wc.wk = bk.wk AND wc.container = bk.container
-  WHERE nk.cve IS NULL AND ({show_sql} = 'all' OR bk.ld = 1)),
+  WHERE nk.cve IS NULL AND bk.ld = 1),
 xc AS (SELECT xn.namespace, xn.workload, xn.a, 1 AS nx FROM xn LEFT JOIN xb ON xb.namespace = xn.namespace
     AND xb.workload = xn.workload WHERE xb.workload IS NULL
   UNION ALL SELECT xb.namespace, xb.workload, xb.a, 0 FROM xb LEFT JOIN xn ON xn.namespace = xb.namespace
@@ -2109,7 +2124,7 @@ cha AS (
     CASE WHEN (ld = 1 AND (kv + ep + sv + od > 0 OR (fa = 1 AND sevr = 3))) OR (lc > 0 AND ex = 1) THEN 1 ELSE 0 END,
     CASE WHEN kv = 1 OR ep = 1 OR sv = 1 OR od = 1 THEN 1 WHEN fa = 1 THEN 2 WHEN lc > 0 THEN 5 ELSE 4 END,
     CASE WHEN kv = 1 OR ep = 1 THEN 1 ELSE 0 END, fa, version, fix, fv, '', ld, lb, od
-  FROM at WHERE kv + ep + sv + fa + lc + od > 0 AND ({show_sql} = 'all' OR ld = 1 OR lb = 1)
+  FROM at WHERE kv + ep + sv + fa + lc + od > 0 AND (ld = 1 OR lb = 1)
   UNION ALL
   SELECT {", ".join("rr." + c for c in cols.split(", "))}, 'resolved', why, 0, 0, 0,
     CASE WHEN rr.ld = 1 AND {_exploitable("rr", "kb", "eb")} THEN 1 ELSE 0 END, 4, 0, 0, version, fix, fv, '', 0, rr.ld,
@@ -2140,13 +2155,10 @@ def _flags():
 def reason_text(t, changes=False):
     """SQL: the reasons of change row t as plain comma-separated text ("on KEV,fix available"). Grafana's pill cell
     draws each as a coloured pill (REASON_COLOURS), and the column filter works on plain text. changes: the Changes
-    table, whose Change column already says now loaded or no longer loaded (those reasons are left out there), and
-    which says "not loaded" for a CVE that is not loaded now (or, resolved, was not then): only under Show all."""
+    table, whose Change column already says now loaded or no longer loaded (those reasons are left out there)."""
     why = "CASE " + t + ".why " + " ".join(f"WHEN {n + 1} THEN ',{x}'" for n, (x, _) in enumerate(REASONS)
                                           if not (changes and n + 1 in (1, 5))) + " ELSE '' END"
-    unloaded = (f"CASE WHEN {t}.why NOT IN (1, 5) AND {t}.kind <> 'exposure' AND CASE {t}.kind WHEN 'resolved' "
-                f"THEN {t}.l0 ELSE {t}.l1 END = 0 THEN ',not loaded' ELSE '' END")
-    parts = [why] + ([unloaded] if changes else []) + [f"CASE {t}.{f} WHEN 1 THEN ',{up[0]}'" + (f" WHEN 2 THEN ',{down[0]}'" if down else "")
+    parts = [why] + [f"CASE {t}.{f} WHEN 1 THEN ',{up[0]}'" + (f" WHEN 2 THEN ',{down[0]}'" if down else "")
                      + " ELSE '' END" for f, up, down in _flags()]
     return f"SUBSTRING(CONCAT({', '.join(parts)}), 2)"
 
@@ -2194,8 +2206,8 @@ SELECT CASE WHEN m.ab > 0 THEN CONCAT('<div style="font-size:13px;color:{NEUTRAL
                  "end of the time range. New and resolved: CVEs that came or went with an image or a workload; load status "
                  "changed: now or no longer loaded in the same image, apart because a restart changes it. CVE rows "
                  "only; exposure changes are in the table. To see only one kind, "
-                 "filter the table's Change column. The exporter list is the one the end of the range shows (it lists every 5 minutes)."
-                 " With Show all and no namespace, workload, image or CVE selected, only CVEs loaded on one side are compared.",
+                 "filter the table's Change column. The exporter list is the one the end of the range shows (it "
+                 "lists every 5 minutes). Loaded CVEs only, whatever Show is set to.",
                  refs + [scalar("CLS", f"max(kubescape_cve_exporter_last_success_timestamp_seconds{{{C}}})"), sql(s)],
                  html("Summary"), "No data", header=False)
 
@@ -2233,8 +2245,9 @@ ORDER BY ch.alert DESC, ch.grp, ch.sevr DESC, CASE WHEN ch.kind = 'exposure' THE
                  "providers); a container whose new image has no "
                  "relevancy data yet shows nothing until it has. alert: the change can start or stop "
                  "a vulnerability alert; those rows come first. Severity: now, or at the comparison moment for "
-                 "resolved rows. Click a workload or CVE to open it on its tab. With Show all and no namespace, workload, "
-                 "image or CVE selected, only CVEs loaded on one side are compared.", refs + [sql(s)],
+                 "resolved rows. Click a workload or CVE to open it on its tab. Loaded CVEs only, whatever Show is "
+                 "set to: what changed in CVEs that nothing loads is on the CVEs tab (Show all, new).",
+                 refs + [sql(s)],
                  html("Package") + hide("ns", "wl") + [sev_pill("Severity"), pill_col("Reason", reason_colours())]
                  # Plain values drawn as pills by Grafana (an HTML chip costs SQL characters).
                  + [pill_col("Alert", {"alert": RED}),

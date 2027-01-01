@@ -288,9 +288,8 @@ EXPECT = {
         ("", "keycloak/keycloak", "keycloak", "CVE-2026-2102", "new workload"),
         ("", "litellm/litellm", "litellm", "GHSA-r7q2-aaaa-bbbb", "new image"),
         ("", "keycloak/keycloak", "", "", "now exposed")]),
-    # Show all: every CVE in the containers' images. Loading is a change of a CVE that was already there; keycloak's
-    # CVE-2026-2103 (in the image, not loaded) is new too. A CVE that is not loaded (or, resolved, was not) carries a
-    # "not loaded" reason; no chip means loaded. There is no Loaded column: under Show loaded it only repeated Change.
+    # Show all: the same rows. The comparison is on the findings (loaded CVEs), whatever Show is set to: keycloak's
+    # CVE-2026-2103 (in the image, not loaded) is no row. It is on the CVEs tab with Show all, marked new.
     ("Changes", "lab", "all", SEL): Spec(["Alert", "Workload", "CVE", "Reason"], [
         ("alert", "litellm/litellm", "CVE-2026-1001", Has("on KEV", "fix available")),
         ("alert", "monitoring/alloy", "CVE-2026-3003", Has("off KEV", "now critical")),
@@ -303,16 +302,14 @@ EXPECT = {
         ("alert", "litellm/litellm", "CVE-2026-0950", "fixed"),
         ("alert", "litellm/litellm", "CVE-2026-1111", ""),
         ("alert", "monitoring/alloy", "CVE-2026-3001", ""),
-        ("", "keycloak/keycloak", "CVE-2026-2103", Has("new workload", "not loaded")),
         ("", "keycloak/keycloak", "CVE-2026-2102", "new workload"),
         ("", "litellm/litellm", "GHSA-r7q2-aaaa-bbbb", "new image"),
         ("", "keycloak/keycloak", "", "now exposed")]),
-    # The tiles follow Show, and all is loaded plus the not-loaded CVEs: never fewer (seen 2026-11-18: loaded 4 new,
-    # all 1 new, when becoming loaded did not count as new with Show all). New and resolved are CVEs that came or went
-    # with an image or a workload; becoming loaded or no longer loaded in the same image has its own count (seen on
-    # lab 2026-11-19: restarted pods read as 54 new CVEs while their images had not changed).
+    # The tiles do not follow Show either. New and resolved are CVEs that came or went with an image or a workload;
+    # becoming loaded or no longer loaded in the same image has its own count (seen on lab 2026-11-19: restarted pods
+    # read as 54 new CVEs while their images had not changed).
     ("Change summary", "lab", "all", SEL): Spec(["Summary"], [(Has(
-        "4 new", "2 resolved", "2 load status changed", "2 newly exploitable", "2 fix available"),)]),
+        "3 new", "2 resolved", "2 load status changed", "2 newly exploitable", "2 fix available"),)]),
     # jobs/worker runs an image without a scan yet: its CVE of a day ago is not "fixed" (no data yet).
     ("Changes", "lab", "relevant", (("namespace", "jobs"),)): Spec(["CVE"], []),
     # No row for the init container, nor for the stale scan of digest b in litellm (CVE-2026-2102).
@@ -334,7 +331,7 @@ EXPECT = {
         ("CVE-2026-3002", "changed"), ("CVE-2026-1112", "changed"), ("", "exposure"), ("", "exposure"),
         ("CVE-2026-0700", "resolved"), ("CVE-2026-0950", "resolved"), ("CVE-2026-1111", "no longer loaded"),
         ("CVE-2026-3001", "now loaded"),
-        ("CVE-2026-2103", "new"), ("CVE-2026-2102", "new"), ("GHSA-r7q2-aaaa-bbbb", "new"), ("", "exposure")]),
+        ("CVE-2026-2102", "new"), ("GHSA-r7q2-aaaa-bbbb", "new"), ("", "exposure")]),
     # An old link with var-change narrows nothing and the summary has no filter line.
     ("Changes", "lab", "relevant", (("change", "alert"),)): Spec(["CVE"], [(ANY,)] * 14),
     # Severity: resolved rows by their severity a day ago; exposure rows only for workloads with such a CVE.
@@ -362,6 +359,10 @@ EXPECT = {
     ("Change summary", "lab", "relevant", (("since", "28d"),)): Spec(["Summary"], [(Has("No data from"),)]),
     ("Changes", "lab", "relevant", (("since", "28d"),)): Spec(["CVE"], []),
     ("Change summary", "tool", "relevant"): Spec(["Summary"], [(Has("No data from"),)]),
+    # old: a day ago the exporter did not serve kubescape_workload_finding yet, which the comparison reads.
+    ("Change summary", "old", "relevant"): Spec(["Summary"], [(Has("No data from"),)]),
+    ("Changes", "old", "relevant"): Spec(["CVE"], []),
+    ("Changed since yesterday", "old", "relevant"): Spec(["Workload", "Reason"], [("", Has("No data from"))]),
     ("Change summary", "prod", "relevant"): Spec(["Summary"], [(Has("No data from"),)]),
     ("Change summary", "dev", "relevant"): Spec(["Summary"], [(Has("No data from"),)]),
     ("Changes", "dev", "relevant"): Spec(["CVE"], []),
