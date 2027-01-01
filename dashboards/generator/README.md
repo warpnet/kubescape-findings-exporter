@@ -71,7 +71,7 @@ These cost real debugging time; check every new expression against them.
 - An SQL expression can only read datasource queries, not another SQL expression.
 - Give every hidden fact query a dummy row (`or label_replace(vector(-1), ...)`) so its table and columns exist when
   the series are empty, and filter `__value__ >= 0` in SQL.
-- PromQL `offset` only works on a selector: `max_over_time(<selector>[1h] offset 1d)`.
+- PromQL `offset` only works on a selector: `max_over_time(<selector>[15m] offset 1d)`.
 - The HTML sanitizer drops `white-space` and `line-height` and strips inline `<svg>` (use
   `<img src="data:image/svg+xml,…">`). Use `&nbsp;` inside a chip so it never wraps.
 - `${__url.params}` already starts with `?`; append with `&`.
