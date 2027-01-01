@@ -11272,7 +11272,7 @@
                         "name": "prometheus"
                       },
                       "spec": {
-                        "expr": "count(count by (cve) (max by (cluster, namespace, workload, kind, container, digest, cve, package, version) (kubescape_workload_vulnerability_relevant{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"} and on (cluster, digest) kubescape_image_info{cluster=\"$cluster\", image=~\"$image\"} and on (cluster, namespace, workload, container, digest) max by (cluster, namespace, workload, workload_type, container, digest) (label_replace((kube_pod_container_info{cluster=\"$cluster\", namespace=~\"$namespace\"} or kube_pod_init_container_info{cluster=\"$cluster\", namespace=~\"$namespace\"}) * on (cluster, namespace, pod) group_left (workload, workload_type) namespace_workload_pod:kube_pod_owner:relabel{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", workload_type=~\"deployment|statefulset|daemonset\"}, \"digest\", \"$1\", \"image_id\", \".*(sha256:[0-9a-f]{64}).*\"))) and on (cluster, digest, cve, package, version) kubescape_image_vulnerability{cluster=\"$cluster\", severity=\"medium\", severity=~\"$severity\"}))",
+                        "expr": "count(count by (cve) (kubescape:workload_vulnerability_relevant:joined{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", image=~\"$image\", cve=~\"$cve\", severity=\"medium\", severity=~\"$severity\"}))",
                         "format": "time_series",
                         "instant": false,
                         "range": true,
@@ -11295,7 +11295,7 @@
                         "name": "prometheus"
                       },
                       "spec": {
-                        "expr": "count(count by (cve) (max by (cluster, namespace, workload, kind, container, digest, cve, package, version) (kubescape_workload_vulnerability_relevant{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"} and on (cluster, digest) kubescape_image_info{cluster=\"$cluster\", image=~\"$image\"} and on (cluster, namespace, workload, container, digest) max by (cluster, namespace, workload, workload_type, container, digest) (label_replace((kube_pod_container_info{cluster=\"$cluster\", namespace=~\"$namespace\"} or kube_pod_init_container_info{cluster=\"$cluster\", namespace=~\"$namespace\"}) * on (cluster, namespace, pod) group_left (workload, workload_type) namespace_workload_pod:kube_pod_owner:relabel{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", workload_type=~\"deployment|statefulset|daemonset\"}, \"digest\", \"$1\", \"image_id\", \".*(sha256:[0-9a-f]{64}).*\"))) and on (cluster, digest, cve, package, version) kubescape_image_vulnerability{cluster=\"$cluster\", severity=\"high\", severity=~\"$severity\"}))",
+                        "expr": "count(count by (cve) (kubescape:workload_vulnerability_relevant:joined{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", image=~\"$image\", cve=~\"$cve\", severity=\"high\", severity=~\"$severity\"}))",
                         "format": "time_series",
                         "instant": false,
                         "range": true,
@@ -11318,7 +11318,7 @@
                         "name": "prometheus"
                       },
                       "spec": {
-                        "expr": "count(count by (cve) (max by (cluster, namespace, workload, kind, container, digest, cve, package, version) (kubescape_workload_vulnerability_relevant{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"} and on (cluster, digest) kubescape_image_info{cluster=\"$cluster\", image=~\"$image\"} and on (cluster, namespace, workload, container, digest) max by (cluster, namespace, workload, workload_type, container, digest) (label_replace((kube_pod_container_info{cluster=\"$cluster\", namespace=~\"$namespace\"} or kube_pod_init_container_info{cluster=\"$cluster\", namespace=~\"$namespace\"}) * on (cluster, namespace, pod) group_left (workload, workload_type) namespace_workload_pod:kube_pod_owner:relabel{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", workload_type=~\"deployment|statefulset|daemonset\"}, \"digest\", \"$1\", \"image_id\", \".*(sha256:[0-9a-f]{64}).*\"))) and on (cluster, digest, cve, package, version) kubescape_image_vulnerability{cluster=\"$cluster\", severity=\"critical\", severity=~\"$severity\"}))",
+                        "expr": "count(count by (cve) (kubescape:workload_vulnerability_relevant:joined{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", image=~\"$image\", cve=~\"$cve\", severity=\"critical\", severity=~\"$severity\"}))",
                         "format": "time_series",
                         "instant": false,
                         "range": true,
@@ -11603,7 +11603,7 @@
         "spec": {
           "id": 47,
           "title": "New and resolved per day",
-          "description": "Unique loaded CVEs that appeared (orange) or disappeared (green) in the selected workloads, per day. New: after a rescan with a newer Grype database or a new image; resolved: after an update or when a workload is gone. Only days with data the day before.",
+          "description": "Unique loaded CVEs that appeared (orange) or disappeared (green) in the selected workloads, per day. New: after a rescan with a newer Grype database or a new image; resolved: after an update or when a workload is gone. Only days with data the day before, and none from before the exporter served findings.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -11620,7 +11620,7 @@
                         "name": "prometheus"
                       },
                       "spec": {
-                        "expr": "count((count by (cve) (kubescape_workload_vulnerability_relevant{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"}) unless count by (cve) (max_over_time(kubescape_workload_vulnerability_relevant{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"}[15m] offset 1d))) and on (cve) count by (cve) (kubescape_image_vulnerability{cluster=\"$cluster\", severity=~\"$severity\"})) and on () count(count by (cve) (max_over_time(kubescape_workload_vulnerability_relevant{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"}[15m] offset 1d)))",
+                        "expr": "count(count by (cve) (kubescape_workload_finding{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\", severity=~\"$severity\"}) unless count by (cve) (max_over_time(kubescape_workload_finding{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"}[15m] offset 1d))) and on () count(count by (cve) (max_over_time(kubescape_workload_finding{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"}[15m] offset 1d)))",
                         "format": "time_series",
                         "instant": false,
                         "range": true,
@@ -11643,7 +11643,7 @@
                         "name": "prometheus"
                       },
                       "spec": {
-                        "expr": "count((count by (cve) (max_over_time(kubescape_workload_vulnerability_relevant{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"}[15m] offset 1d)) unless count by (cve) (kubescape_workload_vulnerability_relevant{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"})) and on (cve) count by (cve) (max_over_time(kubescape_image_vulnerability{cluster=\"$cluster\", severity=~\"$severity\"}[15m] offset 1d))) and on () count(count by (cve) (kubescape_workload_vulnerability_relevant{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"}))",
+                        "expr": "count(count by (cve) (max_over_time(kubescape_workload_finding{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\", severity=~\"$severity\"}[15m] offset 1d)) unless count by (cve) (kubescape_workload_finding{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"})) and on () count(count by (cve) (kubescape_workload_finding{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"}))",
                         "format": "time_series",
                         "instant": false,
                         "range": true,

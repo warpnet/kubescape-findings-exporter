@@ -253,7 +253,11 @@ EUVD feed is stale.
   number of running images without any scan (red above 0, listed on the Images tab). Below, the loaded CVEs per day as
   stacked severity bars, and next to it all CVEs in the running images and the new (orange) and resolved (green) loaded
   CVEs per day, side by side, counted only on days with data the day before. These panels always show the last 30 days
-  up to now, whatever the time picker says, and follow the Severity filter.
+  up to now, whatever the time picker says, and follow the Severity filter. A month per day reads every series that
+  existed in that month, and the exporter's series get a new one with each rollout and each exporter restart: the
+  loaded CVEs are read from the recording rule and new and resolved from `kubescape_workload_finding`, which has the
+  severity as a label (no bars from before the exporter served it). Joined from the relevant and the image series
+  the three panels timed out after 30 seconds on a cluster with 13,000 image CVE series (2027-01-01).
 
 How it is built: every panel fetches flat tables with hidden instant Prometheus queries and joins them in a Grafana SQL
 expression, which also writes the chips and bars as HTML (markdown cells). Grafana's HTML sanitizer drops `white-space`,
