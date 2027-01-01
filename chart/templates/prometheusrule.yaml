@@ -6,6 +6,50 @@
 {{- else }}
 {{- $rules = regexReplaceAll "(?m)^ *dashboard_url: .*\n" $rules "" }}
 {{- end }}
+{{- /* Read as data, so prometheusRule.alerts can switch an alert off or change its severity and timing without
+       Helm syntax in the rule file. Recording rules pass through as they are: the dashboards read them. */}}
+{{- $groups := fromYamlArray $rules }}
+{{- $overrides := .Values.prometheusRule.alerts | default dict }}
+{{- $known := list }}
+{{- range $groups }}{{ range .rules }}{{ with .alert }}{{ $known = append $known . }}{{ end }}{{ end }}{{ end }}
+{{- /* Refuse what would otherwise be ignored without a word: a name, a setting or a severity nothing reads. The
+       severities are the three the Vulnerabilities dashboard counts; another one would drop out of its verdict. */}}
+{{- range $name, $o := $overrides }}
+{{- if not (has $name $known) }}
+{{- fail (printf "prometheusRule.alerts: %q is not an alert of this chart. Alerts: %s" $name (join ", " $known)) }}
+{{- end }}
+{{- if and (not (kindIs "invalid" $o)) (not (kindIs "map" $o)) }}
+{{- fail (printf "prometheusRule.alerts.%s must be a map of enabled, severity, for and keepFiringFor" $name) }}
+{{- end }}
+{{- range $key, $value := $o }}
+{{- if not (has $key (list "enabled" "severity" "for" "keepFiringFor")) }}
+{{- fail (printf "prometheusRule.alerts.%s: unknown setting %q. Settings: enabled, severity, for, keepFiringFor"
+      $name $key) }}
+{{- end }}
+{{- end }}
+{{- $severity := get ($o | default dict) "severity" | toString }}
+{{- if and (hasKey ($o | default dict) "severity") (not (has $severity (list "critical" "warning" "info"))) }}
+{{- fail (printf "prometheusRule.alerts.%s: severity %q must be critical, warning or info" $name $severity) }}
+{{- end }}
+{{- end }}
+{{- $out := list }}
+{{- range $group := $groups }}
+{{- $kept := list }}
+{{- range $rule := $group.rules }}
+{{- $o := dict }}
+{{- if $rule.alert }}{{ $o = get $overrides $rule.alert | default dict }}{{ end }}
+{{- /* toString and lower: --set passes false as a bool, a values file may hold "false" or "False". hasKey, not
+       with: a for of 0 is a setting, not an absent one. */}}
+{{- if ne (lower (toString (get $o "enabled"))) "false" }}
+{{- if hasKey $o "severity" }}{{ $_ := set $rule.labels "severity" (toString $o.severity) }}{{ end }}
+{{- if hasKey $o "for" }}{{ $_ := set $rule "for" (toString (get $o "for")) }}{{ end }}
+{{- if hasKey $o "keepFiringFor" }}{{ $_ := set $rule "keep_firing_for" (toString $o.keepFiringFor) }}{{ end }}
+{{- $kept = append $kept $rule }}
+{{- end }}
+{{- end }}
+{{- /* A group without rules is left out: the operator's admission webhook refuses it on some versions. */}}
+{{- if $kept }}{{ $out = append $out (dict "name" $group.name "rules" $kept) }}{{ end }}
+{{- end }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -17,5 +61,5 @@ metadata:
     {{- end }}
 spec:
   groups:
-    {{- $rules | nindent 4 }}
+    {{- toYaml $out | nindent 4 }}
 {{- end }}

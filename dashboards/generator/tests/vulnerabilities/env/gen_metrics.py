@@ -1,4 +1,4 @@
-"""Prints the synthetic scenario of one cluster (lab, dev, tool, prod, stage, sla, old or big) in Prometheus text
+"""Prints the synthetic scenario of one cluster (lab, dev, tool, prod, stage, sla, old, rst or big) in Prometheus text
 format; a second argument "exporter" prints only kubescape-findings-exporter's series (lab's second scrape: an
 exporter restart), "baseline"
 prints the cluster's state a day ago as OpenMetrics with a sample every minute from now-26h to now-22h, for
@@ -39,7 +39,19 @@ CVES = [  # cve, digest, severity, package, version, fixed_version, relevant, ep
 ]
 if cluster == "dev":  # dev: lab without any exposure, so KEV is a warning and nothing is exposed
     EXPOSURE = []
-if cluster not in ("lab", "dev"):  # tool and prod: keycloak only, with only CVE-2026-2102
+if cluster == "rst":
+    # rst: lab with other ways in, for the ...Public and ...Restricted alerts. litellm (a loaded KEV critical) only
+    # through a restricted entry; keycloak through a public and a restricted one, and here it loads its critical, so
+    # it must get the public alert and not the restricted one; alloy (loaded criticals) through an entry whose
+    # access is unknown, which counts as public.
+    CVES = [c[:6] + (True,) + c[7:] if c[0] == "CVE-2026-2103" else c for c in CVES]
+    EXPOSURE = [
+        ("litellm", "litellm", "Deployment", "HTTPRoute", "gateway/internal", "llm.apps.rst.example", "restricted"),
+        ("keycloak", "keycloak", "StatefulSet", "HTTPRoute", "gateway/public", "sso.rst.example", "public"),
+        ("keycloak", "keycloak", "StatefulSet", "HTTPRoute", "gateway/internal", "sso.apps.rst.example", "restricted"),
+        ("monitoring", "alloy", "DaemonSet", "Service", "", "", "unknown"),
+    ]
+if cluster not in ("lab", "dev", "rst"):  # tool and prod: keycloak only, with only CVE-2026-2102
     WORKLOADS = [w for w in WORKLOADS if w[1] == "keycloak"]
     EXPOSURE = [e for e in EXPOSURE if e[1] == "keycloak"]
     CVES = [c for c in CVES if c[0] == "CVE-2026-2102"]
@@ -230,7 +242,7 @@ m("kubescape_vulnerabilities_total_workload_critical", {"namespace": "x", "name"
 # stage: tool's data, and two vulnerability alerts of keycloak that are pending (for: 1h has not passed), none firing.
 # The test rules fire at once (rules.sh drops for), so pending only exists as scraped ALERTS series.
 if cluster == "stage" and not baseline:
-    for alertname, severity in (("VulnerabilityRelevantCriticalExposed", "critical"),
+    for alertname, severity in (("VulnerabilityRelevantCriticalPublic", "critical"),
                                 ("VulnerabilityRelevantHighEPSS", "warning")):
         m("ALERTS", {"alertname": alertname, "alertstate": "pending", "namespace": "keycloak", "workload": "keycloak",
                      "container": "keycloak", "severity": severity})

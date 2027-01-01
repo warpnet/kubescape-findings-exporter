@@ -102,10 +102,12 @@ prometheusRule:
 
 | Alert | Severity | Fires when |
 |-------|----------|------------|
-| `VulnerabilityRelevantCriticalExposed` | critical | a container loads a critical CVE and the workload can be reached from outside the cluster |
-| `VulnerabilityRelevantKEVExposed` | critical | a container loads a CVE on CISA's KEV catalog or ENISA's exploited list and the workload can be reached from outside the cluster |
+| `VulnerabilityRelevantCriticalPublic` | critical | a container loads a critical CVE and the workload can be reached from the internet |
+| `VulnerabilityRelevantCriticalRestricted` | critical | a container loads a critical CVE and the workload can be reached from outside the cluster through restricted entries only |
+| `VulnerabilityRelevantKEVPublic` | critical | a container loads a CVE on CISA's KEV catalog or ENISA's exploited list and the workload can be reached from the internet |
+| `VulnerabilityRelevantKEVRestricted` | critical | a container loads such a CVE and the workload can be reached through restricted entries only |
 | `VulnerabilityRelevantCriticalFixable` | warning | a container loads a critical CVE with a fixed version |
-| `VulnerabilityRelevantKEV` | warning | a container loads a CVE on CISA's KEV catalog or ENISA's exploited list |
+| `VulnerabilityRelevantKEV` | warning | a container loads a CVE on CISA's KEV catalog or ENISA's exploited list and the workload cannot be reached from outside the cluster |
 | `VulnerabilityRelevantHighEPSS` | warning | a container loads a CVE with an EPSS of 10% or more |
 | `VulnerabilityRelevantCriticalUnfixed` | info | a container loads a critical CVE without a fix |
 | `VulnerabilityRelevantOverdue` | warning | a container loads a CVE past its SLA deadline (only with [SLA terms](#sla) set) |
@@ -114,17 +116,54 @@ prometheusRule:
 
 The vulnerability alerts only count CVEs in packages a container loads at runtime, of Deployments, StatefulSets and
 DaemonSets. Each one is a selector on `kubescape_workload_finding` and its value is the number of CVEs, so they need
-no kube-state-metrics. To get only the critical alert for an exposed container, not also the warning or info one,
-add this Alertmanager inhibit rule:
+no kube-state-metrics.
+
+A workload that can be reached from outside the cluster gets one of two alerts, never both. `...Public`: at least one
+entry is open to the internet (`access="public"` in `kubescape_workload_exposure_info`), or the exporter cannot tell
+whether it is filtered (`access="unknown"`). `...Restricted`: every entry has a source filter, an internal gateway
+for instance (`access="restricted"`). Both are critical by default; give the restricted ones their own severity
+below.
+
+To get only the exposure alert for an exposed container, not also the warning or info one, add this Alertmanager
+inhibit rule:
 
 ```yaml
 inhibit_rules:
   - source_matchers:
-      - alertname = "VulnerabilityRelevantCriticalExposed"
+      - alertname =~ "VulnerabilityRelevantCritical(Public|Restricted)"
     target_matchers:
       - alertname =~ "VulnerabilityRelevantCriticalFixable|VulnerabilityRelevantCriticalUnfixed"
     equal: [cluster, namespace, workload, container]
 ```
+
+### Configuring the alerts
+
+Every alert can be switched off and given its own severity and timing, by its name:
+
+```yaml
+prometheusRule:
+  alerts:
+    VulnerabilityRelevantCriticalRestricted:
+      severity: warning      # the severity label Alertmanager routes on
+    VulnerabilityRelevantHighEPSS:
+      for: 6h                # how long the condition must hold before the alert fires
+      keepFiringFor: 30m     # how long it keeps firing after the condition is gone
+    VulnerabilityRelevantOverdue:
+      enabled: false         # the alert is not rendered
+```
+
+An alert that is not listed keeps its defaults. A name that is not an alert of the chart, a setting other than
+these four or a severity other than `critical`, `warning` or `info` fails the install, so a typo or an alert that no
+longer exists does not pass silently. The recording rules cannot be switched off: the dashboards read them.
+
+The Vulnerabilities dashboard follows the alerts: its verdict and to-do list show what fires, so an alert that is
+switched off no longer counts there either. Its verdict is red for a firing `critical` alert and amber for a
+`warning`; an `info` alert is listed but does not change the colour. To keep something on the dashboard without being
+called for it, lower its severity and route on that in Alertmanager.
+
+Upgrading from a version with `VulnerabilityRelevantCriticalExposed` and `VulnerabilityRelevantKEVExposed`: those
+two are gone. Move Alertmanager routes and inhibit rules that name them to the four `...Public` and `...Restricted`
+alerts, and upgrade the dashboards with the chart: an older dashboard does not know the new names.
 
 ## SLA
 
