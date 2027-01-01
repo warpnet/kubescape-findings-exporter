@@ -26,13 +26,13 @@
         "asDropdown": false,
         "targetBlank": false,
         "includeVars": false,
-        "keepTime": true
+        "keepTime": false
       }
     ],
     "annotations": [],
     "timeSettings": {
       "timezone": "browser",
-      "from": "now-7d",
+      "from": "now",
       "to": "now",
       "autoRefresh": "",
       "autoRefreshIntervals": [

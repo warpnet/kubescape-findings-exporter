@@ -2432,14 +2432,18 @@ def build():
             "cursorSync": "Crosshair",
             "liveNow": False,
             "preload": False,
-            # The other Kubescape dashboard, for the same cluster and namespaces (both have these two variables).
+            # The other Kubescape dashboard, for the same cluster and namespaces (both have these two variables). It
+            # does not take the time range along: Posture draws its scores over its own range, and from now to now
+            # there is nothing to draw.
             "links": [{"title": "Posture", "type": "link", "icon": "dashboard",
                        "tooltip": "Kubescape configuration scans (posture and compliance), for this cluster",
                        "url": "/d/kubescape-posture/posture?var-cluster=${cluster}&${namespace:queryparam}",
                        "tags": [], "asDropdown": False, "targetBlank": False, "includeVars": False,
-                       "keepTime": True}],
+                       "keepTime": False}],
             "annotations": [],
-            "timeSettings": {"timezone": "browser", "from": "now-7d", "to": "now", "autoRefresh": "",
+            # From now to now: every tab shows the state at the end of the range and no panel reads the range, so a
+            # default of "Last 7 days" suggested the numbers were about a week.
+            "timeSettings": {"timezone": "browser", "from": "now", "to": "now", "autoRefresh": "",
                              "autoRefreshIntervals": ["5m", "15m", "30m", "1h", "2h", "1d"], "hideTimepicker": False,
                              "fiscalYearStartMonth": 0},
             "variables": [
