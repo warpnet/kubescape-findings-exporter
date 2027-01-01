@@ -83,8 +83,14 @@ def fb(expr, labels, by=None):
     return f"(max by ({', '.join(by or labels)}) ({expr})) or {dummy}"
 
 
+# What the dashboard compares with (a day ago, or the Changes tab's moment B) is read over a window, not at one
+# instant: a scrape gap at that moment would make everything new. 15 minutes, not longer: Prometheus reads every
+# sample in the window of every series, and with an hour the comparison panels took six seconds on a real cluster
+# (2027-01-01). Every comparison and the checks that there was data at that moment (AB, CAB) use this one window, so
+# a longer gap reads "no data from then" and never as changes.
+WINDOW = "15m"
 _PN = (f"kubescape_image_vulnerability{{{C}}} unless on (cluster, digest, cve, package, version) "
-       f"max_over_time(kubescape_image_vulnerability{{{C}}}[1h] offset 24h)")
+       f"max_over_time(kubescape_image_vulnerability{{{C}}}[{WINDOW}] offset 24h)")
 # Fact tables: refId -> (labels, PromQL). Panels pick them through with_views(); refIds differ from the SQL view names because SQL names are case-insensitive.
 FACTS = {
     # CVEs of the images running in the selected workloads; only with Show all and a selection (ALL_SHOWN).
@@ -140,7 +146,7 @@ FACTS = {
     "PH": (("alertname", "feed"), f'ALERTS{{alertstate="firing", {C}, alertname=~"KubescapeCveExporterFailing|'
                           'KubescapeDailyScanMissing|KubescapeCveFeedStale|KubescapeCveFeedDataOld"}'),
     # CVE series that did not exist 24h ago ("new").
-    # The baseline is an hour-long window a day ago, not one instant: a scrape gap 24h ago would mark every CVE new.
+    # The baseline is a window a day ago (WINDOW), not one instant: a scrape gap 24h ago would mark every CVE new.
     # Only for the rows a panel can show: loaded ones, and with Show all and a selection every one (on a new cluster
     # every CVE is new: 9,000 rows, 2026-11-20).
     "PN": (("digest", "cve", "package", "version"),
@@ -470,23 +476,24 @@ FRESHNESS = [
     scalar("EP", f'max(kubescape_cve_exporter_feed_data_timestamp_seconds{{{C}, feed="epss"}})'),
     scalar("KV", f'max(kubescape_cve_exporter_feed_data_timestamp_seconds{{{C}, feed="kev"}})')]
 
-# Workloads whose vulnerability alerts started or all stopped since yesterday. Like PN, the baseline is an hour-long
-# window a day ago, not one instant: a scrape gap 24h ago would make every alert look new.
+# Workloads whose vulnerability alerts started or all stopped since yesterday. Like PN, the baseline is a window
+# a day ago (WINDOW), not one instant: a scrape gap 24h ago would make every alert look new.
 _ALW = f'ALERTS{{alertstate="firing", {C}, alertname=~"VulnerabilityRelevant.*", {NS}, {WL}}}'
 _ALW_ANY = _ALW.replace('alertstate="firing"', 'alertstate=~"firing|pending"')
 _NOW_W = f"count by (namespace, workload) ({_ALW})"
-_WAS_W = f"count by (namespace, workload) (max_over_time({_ALW}[1h] offset 24h))"
+_WAS_W = f"count by (namespace, workload) (max_over_time({_ALW}[{WINDOW}] offset 24h))"
 # Pending counts as "already there" on the other side: the alerts have for: 1h, so an alert that was pending a day ago
 # had its condition already, and the Changes tab (which reads the data) shows no change for it (seen
 # 2026-11-18: a workload pending from 18:31, firing from 19:34, read "+1 new" at 19:12 the next day).
 _NOW_ANY = f"count by (namespace, workload) ({_ALW_ANY})"
-_WAS_ANY = f"count by (namespace, workload) (max_over_time({_ALW_ANY}[1h] offset 24h))"
+_WAS_ANY = f"count by (namespace, workload) (max_over_time({_ALW_ANY}[{WINDOW}] offset 24h))"
 # AB: did the exporter report a day ago? Without that baseline (a new cluster, a fresh Prometheus) every alert would
 # look new, so the line stays hidden.
 FACTS["PAN"] = (("namespace", "workload"), f"{_NOW_W} unless {_WAS_ANY}")
 FACTS["PAR"] = (("namespace", "workload"), f"{_WAS_W} unless {_NOW_ANY}")
 CHANGES = facts("PAN", "PAR") + [
-    scalar("AB", f"count(max_over_time(kubescape_cve_exporter_last_success_timestamp_seconds{{{C}}}[1h] offset 24h))")]
+    scalar("AB", "count(max_over_time("
+                 f"kubescape_cve_exporter_last_success_timestamp_seconds{{{C}}}[{WINDOW}] offset 24h))")]
 
 
 # The verdict's counts link to the Workloads tab with exactly those workloads selected (namespace and workload as
@@ -1873,12 +1880,12 @@ def new_resolved():
     uses the image series: of now for new, of a day ago for resolved."""
     # offset only applies to a selector: compare the relevant series themselves, now and a day ago.
     rel = f'kubescape_workload_vulnerability_relevant{{{C}, {NS}, {WL}, cve=~"$cve"}}'
-    # An hour-long window a day ago as the baseline (a scrape gap would otherwise mark every CVE new or resolved).
-    now, ago = f"count by (cve) ({rel})", f"count by (cve) (max_over_time({rel}[1h] offset 1d))"
+    # A window a day ago as the baseline (WINDOW; a scrape gap would otherwise mark every CVE new or resolved).
+    now, ago = f"count by (cve) ({rel})", f"count by (cve) (max_over_time({rel}[{WINDOW}] offset 1d))"
 
     def sev(ago=False):
         img = f'kubescape_image_vulnerability{{{C}, severity=~"$severity"}}'
-        return f"count by (cve) ({f'max_over_time({img}[1h] offset 1d)' if ago else img})"
+        return f"count by (cve) ({f'max_over_time({img}[{WINDOW}] offset 1d)' if ago else img})"
     # Only against a baseline: without data a day ago (the first day) everything would be new, and without data now
     # (exporter down) everything resolved. barAlignment puts new left of the day and resolved right of it.
     series = (("A", "new", f"count(({now} unless {ago}) and on (cve) {sev()}) and on () count({ago})", AMBER, -1),
@@ -1914,9 +1921,9 @@ def trends():
 # --- Changes: what changed in the CVEs since a moment B (README.md, Vulnerabilities, "Changes") ----------------------
 
 def at_b(selector, since="$since"):
-    """The series at the comparison moment: an hour-long window, so one scrape gap at B does not make everything new.
+    """The series at the comparison moment: over WINDOW, so one scrape gap at B does not make everything new.
     offset only works on a selector."""
-    return f"max_over_time({selector}[1h] offset {since})"
+    return f"max_over_time({selector}[{WINDOW}] offset {since})"
 
 
 _WLD_SELECTOR = re.compile(r"((?:kube_pod_container_info|kube_pod_init_container_info|"
@@ -1953,7 +1960,7 @@ def change_facts(since):
     img = f'kubescape_image_vulnerability{{{C}, cve=~"$cve"}}'
     img_f = img.replace("}", ', severity=~"$severity"}')
     # Severity: a CVE whose severity matches now or at B, so a re-rating reads as a change, not as new or resolved.
-    # A filter only, so one instant at B is enough (the hour-long window over every image series cost 20 times more).
+    # A filter only, so one instant at B is enough (an hour-long window over every image series cost 20 times more).
     sev = f"({img_f} or {img_f} offset {since})"
     on_wl = "and on (cluster, namespace, workload, container, digest)"
     by_ctr = "unless on (cluster, namespace, workload, container)"
@@ -1963,7 +1970,7 @@ def change_facts(since):
     # has loaded in that container. With Show all only with a selection (ALL_SHOWN), like the other lists.
     # The same set of CVEs for both moments, and worked out on the CVE alone, so the image series are read once per
     # moment plus four instants for this filter. Selecting per side (the loaded digest and CVE there, the CVE anywhere
-    # on the other side) read them nine times per moment, three of those over the hour-long window at B, and Grafana
+    # on the other side) read them nine times per moment, three of those over the window at B, and Grafana
     # runs a panel's queries one after another: the comparison panels took ten seconds on a real cluster (2026-12-30).
     cves = (f"({sev} and on (cluster, cve) ({rel_all} or {at_b(rel_all, since)})) or ({sev} {ALL_SHOWN})")
     pairs = [
@@ -2279,7 +2286,7 @@ SHOW = {"kind": "CustomVariable", "spec": {
     "multi": False, "includeAll": False, "hide": "dontHide", "skipUrlSync": False, "allowCustomValue": False,
     "description": "loaded: CVEs whose package is loaded at runtime. all: every CVE in the image."}}
 
-# The Changes tab's comparison moment. 28 days, not 30: the hour-long window at B stays inside 30 days of retention.
+# The Changes tab's comparison moment. 28 days, not 30: the window at B stays inside 30 days of retention.
 SINCE = {"kind": "CustomVariable", "spec": {
     "name": "since", "label": "Compare with", "query": "yesterday : 1d,last week : 7d,4 weeks ago : 28d",
     "current": {"text": "yesterday", "value": "1d"},
