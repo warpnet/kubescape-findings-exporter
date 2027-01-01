@@ -240,6 +240,11 @@ EXPECT = {
             ("monitoring", "alloy", "alloy", "internal", "", "0.2", "2 1 -", "2 1 -", 2),
             ("keycloak", "keycloak", "keycloak", "restricted", "", "0.05", "- 1 -", "1 1 -", 1),
             ("keycloak", "keycloak", Has("keycloak-init", "init"), "restricted", "", "", "- - -", "1 1 -", 0)]),
+    # KEV, EPSS and Fixable follow Show, as the CVE list under the table. All: litellm's image has a fourth CVE with
+    # a fix, and the init container, which loads nothing, has the EPSS of its image's CVE.
+    ("Workloads", "lab", "all", (("__k", "shown"),)): Spec(["Workload", "Container", "KEV", "EPSS", "Fixable"], [
+        ("litellm", "litellm", "KEV ×1", "0.93", 4), ("alloy", "alloy", "", "0.2", 2),
+        ("keycloak", "keycloak", "", "0.05", 1), ("keycloak", Has("init"), "", "0.05", 1)]),
     ("Workloads", "lab", "all"): Spec(["Workload", "Container", "Loaded", "All"], [
         ("litellm", "litellm", "1 2 1", "2 2 1"), ("alloy", "alloy", "2 1 -", "2 1 -"),
         ("keycloak", "keycloak", "- 1 -", "1 1 -"), ("keycloak", Has("init"), "- - -", "1 1 -")]),

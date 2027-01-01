@@ -1092,14 +1092,23 @@ SHOWN_CVES = show_union(
 
 def workloads_table():
     """Loaded and all CVEs per severity side by side, riskiest first."""
-    w, refs = with_views("f", "va", "w", "e", "x", "ini", cols={"va": ("digest", "cve", "severity")})
+    w, refs = with_views("f", "va", "w", "e", "k", "x", "ini")
     counts = ", ".join(f"SUM(CASE WHEN sevr = {r} THEN 1 ELSE 0 END) AS {c}" for r, c in ((3, "c"), (2, "h"), (1, "m")))
-    s = f"""{w}, ac AS (SELECT w.namespace, w.workload, w.container, v.cve, MAX({sev_rank('v.severity')}) AS sevr
+    # KEV, EPSS and Fixable follow Show, as the CVE list under this table: with Show all a row that is only there
+    # for a CVE nothing loads said nothing about it, while the list below called it exploited (seen 2027-01-01: a
+    # critical on both exploited lists, in the image and not loaded).
+    def shown(col):
+        return f"CASE WHEN '$show' = 'all' THEN an.{col} ELSE ln.{col} END"
+    s = f"""{w}, ac AS (SELECT w.namespace, w.workload, w.container, v.cve, MAX({sev_rank('v.severity')}) AS sevr,
+    MAX(CASE WHEN v.fix_state = 'fixed' THEN 1 ELSE 0 END) AS fix
   FROM w JOIN va AS v ON v.digest = w.digest GROUP BY w.namespace, w.workload, w.container, v.cve),
 ln AS (SELECT f.namespace, f.workload, f.container, {counts}, SUM(f.fix) AS fixable, SUM(f.kev) AS kev,
     MIN(f.prio) AS prio, MAX(COALESCE(e.epss, -1)) AS epss
   FROM f LEFT JOIN e ON e.cve = f.cve GROUP BY f.namespace, f.workload, f.container),
-an AS (SELECT namespace, workload, container, {counts} FROM ac GROUP BY namespace, workload, container),
+an AS (SELECT ac.namespace, ac.workload, ac.container, {counts}, SUM(ac.fix) AS fixable,
+    SUM(CASE WHEN k.cve IS NULL THEN 0 ELSE 1 END) AS kev, MAX(COALESCE(e.epss, -1)) AS epss
+  FROM ac LEFT JOIN k ON k.cve = ac.cve LEFT JOIN e ON e.cve = ac.cve
+  GROUP BY ac.namespace, ac.workload, ac.container),
 acc AS (SELECT namespace, workload, MAX({ACCESS_RANK}) AS a FROM x GROUP BY namespace, workload)
 SELECT COALESCE(ln.prio, 8) AS prio_sort, COALESCE(acc.a, 0) AS exp_sort, COALESCE(ln.c, 0) AS c_sort,
   COALESCE(ln.h, 0) AS h_sort,
@@ -1109,9 +1118,10 @@ SELECT COALESCE(ln.prio, 8) AS prio_sort, COALESCE(acc.a, 0) AS exp_sort, COALES
     AS Container,
   {sev_bar("COALESCE(ln.c, 0)", "COALESCE(ln.h, 0)", "COALESCE(ln.m, 0)")} AS Loaded,
   {sev_bar("an.c", "an.h", "an.m", solid=False)} AS `All`,
-  CASE WHEN ln.kev > 0 THEN {chip_sql("CONCAT('KEV ×', ln.kev)", RED)} ELSE '' END AS KEV,
-  CASE WHEN ln.epss >= 0 THEN ln.epss END AS EPSS,
-  COALESCE(ln.fixable, 0) AS Fixable,
+  CASE WHEN {shown("kev")} > 0 THEN {chip_sql(f"CONCAT('KEV ×', {shown('kev')})", RED)}
+    ELSE '' END AS KEV,
+  CASE WHEN {shown("epss")} >= 0 THEN {shown("epss")} END AS EPSS,
+  COALESCE({shown("fixable")}, 0) AS Fixable,
   {access_chip("acc.a")} AS Exposure
 FROM an
 LEFT JOIN ln ON ln.namespace = an.namespace AND ln.workload = an.workload AND ln.container = an.container
@@ -1127,12 +1137,14 @@ ORDER BY prio_sort, c_sort DESC, exp_sort DESC, h_sort DESC, an.namespace, an.wo
                  "urgent loaded CVE: exploited and exposed, critical and exposed, exploited, an EPSS of 10% or more, "
                  "a critical with a fix, a critical without; then loaded criticals, exposure, loaded highs. "
                  "init: an init container, which runs briefly "
-                 "at start, so nothing of its image is loaded. KEV: loaded CVEs on CISA's KEV catalog or "
-                 "ENISA's exploited list. EPSS: the highest chance of exploitation in the next 30 days among its "
-                 "loaded CVEs (a row holds several CVEs, so the highest one) (orange from 10%, the alert threshold; – when none has a score). Loaded and All: unique "
+                 "at start, so nothing of its image is loaded. KEV, EPSS and Fixable follow Show: the loaded CVEs, "
+                 "or all in the image. KEV: CVEs on CISA's KEV catalog or ENISA's exploited list. EPSS: the "
+                 "highest chance of exploitation in the next 30 days among them (a row holds several CVEs, so the "
+                 "highest one; orange from 10%, the alert threshold; – when none has a score). Loaded and All: "
+                 "unique "
                  "critical (purple), high (red) and medium (orange) CVEs whose package the container loads at runtime "
                  "and all in its image. "
-                 "Fixable: loaded CVEs with a fixed version. Exposure: the most open way in from outside the cluster; "
+                 "Fixable: CVEs with a fixed version. Exposure: the most open way in from outside the cluster; "
                  "internal when there is none. Click a workload to select it.", refs + [sql(s)],
                  html("Container", "Exposure", "KEV", *cols)
                  + [dlink("Workload", "Workloads", namespace=fld("Namespace"), workload=fld("Workload"))]
