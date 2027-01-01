@@ -104,12 +104,13 @@ dashboards/generator/tests/vulnerabilities/run.sh --down   # about a minute; --d
 ```
 
 `run.sh` regenerates the dashboard, starts a local Prometheus (`:3988`) and Grafana 13.3 (`:3989`) in Docker, serves
-synthetic metrics for seven clusters (`env/gen_metrics.py`: lab, dev, tool, prod, stage, sla and big, with a second
-scrape of lab as an exporter restart), backfills lab's state a day ago (`env/backfill.sh`), loads the chart's own rules
-(`chart/files/rules.yaml`, rendered with `helm template`), runs every panel's queries through Grafana as the browser
-would, and compares them with `checks/expect.py`. Then `checks/static.sh` checks the dashboard's own structure (tabs,
-variables, queries). It needs Docker, Python 3, `helm`, `jq`, `yq` and `curl`. It is not part of CI: it needs Docker,
-two images and about a minute.
+synthetic metrics for nine clusters (`env/gen_metrics.py`: lab, dev, tool, prod, stage, sla, old, rst and big, with a
+second scrape of lab as an exporter restart; rst is lab with a restricted, a mixed and an unknown way in, for the
+`...Public` and `...Restricted` alerts), backfills lab's state a day ago (`env/backfill.sh`), loads the chart's own
+rules (`chart/files/rules.yaml`, rendered with `helm template`), runs every panel's queries through Grafana as the
+browser would, and compares them with `checks/expect.py`. Then `checks/static.sh` checks the dashboard's own structure
+(tabs, variables, queries). It needs Docker, Python 3, `helm`, `jq`, `yq` and `curl`. It is not part of CI: it needs
+Docker, two images and about a minute.
 
 - **A change to a panel starts with its expectation** in `checks/expect.py`: write the rows you expect, see them
   fail, then change the generator. The scenario in `env/gen_metrics.py` has one case of each thing the dashboard
@@ -158,31 +159,33 @@ CISA knows ransomware campaigns use the CVE. "Exploit data is old" in the verdic
 stale.
 
 - **Overview** (the landing tab, the daily check): the verdict follows the vulnerability alerts exactly (it reads
-  `ALERTS`): red when a critical alert fires (a loaded KEV CVE or a loaded critical in a workload that can be reached
-  from outside the cluster), amber for a warning (a loaded KEV CVE that is not exposed, a loaded critical with a fix, a
-  loaded CVE with an EPSS of 10% or more), grey "Pending: N workloads" when no alert fires yet but at least one is
-  pending (its condition holds; every vulnerability alert has `for: 1h`, so this is the first hour after a new finding
-  or a fresh install; the sub-line names the pending categories without links), green only when nothing fires or is
-  pending, and grey ("Data not current") when the exporter or the daily scan fails. Its right column also says how many
-  workloads got an alert (new) or lost all their alerts (resolved) since yesterday, once the exporter has a day of data.
-  Every count per alert kind is a link to the Workloads tab with exactly those workloads selected; the since yesterday
-  counts open the Changes tab with those workloads selected (Show and the other variables as set). That counts
-  workloads, not CVEs: an alert also starts when a CVE gets on the KEV list or above 10% EPSS, becomes loaded or the
-  workload becomes exposed. Next to it "Exposure status": exposed or not, from the same alerts (grey "Exposure pending"
-  while an exposed alert is pending), and "All clusters": the verdict of every cluster that runs the exporter, whatever
-  Cluster is set to (a grey "pending: N" chip when its alerts are only pending; click one to switch to it). Green means
-  checked and nothing to do, never "nothing has fired yet". Then the funnel in columns (unique critical and high CVEs:
-  in the running images, loaded, exploitable = KEV or EPSS ≥ 10%, exploitable and exposed; the last three read the
-  exporter's `kubescape_workload_finding`, as the alerts do; each step part of the one before; the bar shows its share
-  of the first, purple critical and red high; the last step is a different set from the Exposure status card, which
-  counts workloads with any loaded critical or KEV CVE behind an entry point), the top namespaces, the most widespread
-  CVEs, "Changed since yesterday" (the alert-relevant rows of the Changes tab, always compared with yesterday, so it
-  matches the verdict's line), the to-do list (one row per workload container with a firing alert, with KEV / EPSS /
-  exposure / fix chips, the worst CVE and a link to all CVEs of the workload; sorted by the exporter's `priority` of its
-  most urgent loaded CVE: exploited and exposed, critical and exposed, exploited, EPSS ≥ 10%, a critical with a fix, a
-  critical without) and the ten upgrades that clear the most loaded CVEs, each with the lowest version that fixes all
-  CVEs of that package. The alerts link here with their workload selected. **fixable critical** means a fixed package
-  version exists, not that the image has a release with it; **critical without fix** that none exists yet.
+  `ALERTS`): red when a critical alert fires (by default a loaded KEV CVE or a loaded critical in a workload that can be
+  reached from outside the cluster; the sub-line says "publicly exposed" or "behind a restricted entry", after the
+  `...Public` and `...Restricted` alerts), amber for a warning (a loaded KEV CVE that is not exposed, a loaded critical
+  with a fix, a loaded CVE with an EPSS of 10% or more), grey "Pending: N workloads" when no alert fires yet but at
+  least one is pending (its condition holds; every vulnerability alert has `for: 1h`, so this is the first hour after a
+  new finding or a fresh install; the sub-line names the pending categories without links), green only when nothing
+  fires or is pending, and grey ("Data not current") when the exporter or the daily scan fails. Its right column also
+  says how many workloads got an alert (new) or lost all their alerts (resolved) since yesterday, once the exporter has
+  a day of data. Every count per alert kind is a link to the Workloads tab with exactly those workloads selected; the
+  since yesterday counts open the Changes tab with those workloads selected (Show and the other variables as set). That
+  counts workloads, not CVEs: an alert also starts when a CVE gets on the KEV list or above 10% EPSS, becomes loaded or
+  the workload becomes exposed. Next to it "Exposure status": exposed or not, from the same alerts (grey "Exposure
+  pending" while an exposed alert is pending), and "All clusters": the verdict of every cluster that runs the exporter,
+  whatever Cluster is set to (a grey "pending: N" chip when its alerts are only pending; click one to switch to it).
+  Green means checked and nothing to do, never "nothing has fired yet". Then the funnel in columns (unique critical and
+  high CVEs: in the running images, loaded, exploitable = KEV or EPSS ≥ 10%, exploitable and exposed; the last three
+  read the exporter's `kubescape_workload_finding`, as the alerts do; each step part of the one before; the bar shows
+  its share of the first, purple critical and red high; the last step is a different set from the Exposure status card,
+  which counts workloads with any loaded critical or KEV CVE behind an entry point), the top namespaces, the most
+  widespread CVEs, "Changed since yesterday" (the alert-relevant rows of the Changes tab, always compared with
+  yesterday, so it matches the verdict's line), the to-do list (one row per workload container with a firing alert, with
+  KEV / EPSS / exposure / fix chips, the worst CVE and a link to all CVEs of the workload; sorted by the exporter's
+  `priority` of its most urgent loaded CVE: exploited and exposed, critical and exposed, exploited, EPSS ≥ 10%, a
+  critical with a fix, a critical without) and the ten upgrades that clear the most loaded CVEs, each with the lowest
+  version that fixes all CVEs of that package. The alerts link here with their workload selected. **fixable critical**
+  means a fixed package version exists, not that the image has a release with it; **critical without fix** that none
+  exists yet.
 - **Changes**: what changed in the loaded CVEs since **Compare with** (yesterday, last week or 4 weeks ago; 28 days
   keeps the comparison inside Prometheus' 30 days) up to the end of the time range. It compares the loaded
   CVEs whatever **Show** is set to: Prometheus works out which findings (`kubescape_workload_finding`) differ between

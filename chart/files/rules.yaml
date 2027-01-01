@@ -83,26 +83,52 @@
       labels:
         severity: info
     # Exposure: the workload can be reached from outside the cluster through a Gateway API route, an Ingress or a
-    # LoadBalancer or NodePort Service (exposed="true"; kubescape_workload_exposure_info says how). Every exposure
-    # counts, also internal gateways behind a source IP filter (access="restricted"); the dashboard shows which.
+    # LoadBalancer or NodePort Service (exposed="true"). Two alerts that exclude each other, so each can have its own
+    # severity (chart value prometheusRule.alerts): ...Public when an entry is open to the internet, ...Restricted
+    # when every entry has a source filter (access="restricted", an internal gateway for instance). The finding
+    # series only says exposed or not, so the access comes from kubescape_workload_exposure_info. An entry whose
+    # access the exporter cannot tell (access="unknown") counts as public: in doubt the heavier alert fires.
     # Meant to inhibit the warning and info alert of the same container (see the README for the Alertmanager inhibit
     # rule).
-    - alert: VulnerabilityRelevantCriticalExposed
+    - alert: VulnerabilityRelevantCriticalPublic
       annotations:
         summary: >-
           {{ $labels.namespace }}/{{ $labels.workload }} container {{ $labels.container }} loads {{ $value }}
-          critical CVE(s) and can be reached from outside the cluster.
+          critical CVE(s) and can be reached from the internet.
         description: >-
           Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.workload }} on
-          {{ $labels.cluster }} loads packages with critical CVEs, and the workload can be reached from outside
-          the cluster (through a route, an Ingress or a LoadBalancer or NodePort Service). Update the image or
-          limit its exposure. The Vulnerabilities dashboard shows how it is reached and what to fix.
+          {{ $labels.cluster }} loads packages with critical CVEs, and the workload has an entry from outside the
+          cluster that is open to the internet, or one the exporter cannot tell is filtered. Update the image
+          or limit its exposure. The Vulnerabilities dashboard shows how it is reached and what to fix.
         dashboard_url: GRAFANA_URL/d/kubescape-vulnerabilities/vulnerabilities?var-cluster={{ $labels.cluster }}&var-namespace={{ $labels.namespace }}&var-workload={{ $labels.workload }}
       expr: |-
         count by (cluster, namespace, workload, container) (
           max by (cluster, namespace, workload, container, cve) (
             kubescape_workload_finding{severity="critical", exposed="true"}
           )
+          and on (cluster, namespace, workload) kubescape_workload_exposure_info{access!="restricted"}
+        ) > 0
+      for: 1h
+      keep_firing_for: 15m
+      labels:
+        severity: critical
+    - alert: VulnerabilityRelevantCriticalRestricted
+      annotations:
+        summary: >-
+          {{ $labels.namespace }}/{{ $labels.workload }} container {{ $labels.container }} loads {{ $value }}
+          critical CVE(s) and can be reached through a restricted entry only.
+        description: >-
+          Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.workload }} on
+          {{ $labels.cluster }} loads packages with critical CVEs, and the workload can be reached from outside
+          the cluster, but only through entries with a source filter (an internal gateway, an allow list).
+          Update the image. The Vulnerabilities dashboard shows how it is reached and what to fix.
+        dashboard_url: GRAFANA_URL/d/kubescape-vulnerabilities/vulnerabilities?var-cluster={{ $labels.cluster }}&var-namespace={{ $labels.namespace }}&var-workload={{ $labels.workload }}
+      expr: |-
+        count by (cluster, namespace, workload, container) (
+          max by (cluster, namespace, workload, container, cve) (
+            kubescape_workload_finding{severity="critical", exposed="true"}
+          )
+          unless on (cluster, namespace, workload) kubescape_workload_exposure_info{access!="restricted"}
         ) > 0
       for: 1h
       keep_firing_for: 15m
@@ -113,17 +139,17 @@
     # when the workload can be reached from outside the cluster; otherwise a warning, like a fixable critical: an
     # attacker first needs another way in. EPSS: probability of exploitation in the next 30 days (FIRST); KEV CVEs
     # are left out, they already alert.
-    - alert: VulnerabilityRelevantKEVExposed
+    - alert: VulnerabilityRelevantKEVPublic
       annotations:
         summary: >-
           {{ $labels.namespace }}/{{ $labels.workload }} container {{ $labels.container }} loads {{ $value }}
-          CVE(s) that are exploited in the wild (CISA KEV or ENISA EUVD) and can be reached from outside the
-          cluster.
+          CVE(s) that are exploited in the wild (CISA KEV or ENISA EUVD) and can be reached from the internet.
         description: >-
           Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.workload }} on
-          {{ $labels.cluster }} loads packages with CVEs on CISA's Known Exploited Vulnerabilities catalog or ENISA's
-          exploited list, and the workload can be reached from outside the cluster: attackers use these CVEs now.
-          Update, mitigate or limit its exposure first. The Vulnerabilities dashboard lists the CVEs and how it is
+          {{ $labels.cluster }} loads packages with CVEs on CISA's Known Exploited Vulnerabilities catalog or
+          ENISA's exploited list, and the workload has an entry from outside the cluster that is open to the
+          internet, or one the exporter cannot tell is filtered: attackers use these CVEs now. Update,
+          mitigate or limit its exposure first. The Vulnerabilities dashboard lists the CVEs and how it is
           reached.
         dashboard_url: GRAFANA_URL/d/kubescape-vulnerabilities/vulnerabilities?var-cluster={{ $labels.cluster }}&var-namespace={{ $labels.namespace }}&var-workload={{ $labels.workload }}
       expr: |-
@@ -131,6 +157,31 @@
           max by (cluster, namespace, workload, container, cve) (
             kubescape_workload_finding{kev="true", exposed="true"}
           )
+          and on (cluster, namespace, workload) kubescape_workload_exposure_info{access!="restricted"}
+        ) > 0
+      for: 1h
+      keep_firing_for: 15m
+      labels:
+        severity: critical
+    - alert: VulnerabilityRelevantKEVRestricted
+      annotations:
+        summary: >-
+          {{ $labels.namespace }}/{{ $labels.workload }} container {{ $labels.container }} loads {{ $value }}
+          CVE(s) that are exploited in the wild (CISA KEV or ENISA EUVD) and can be reached through a
+          restricted entry only.
+        description: >-
+          Container {{ $labels.container }} of {{ $labels.namespace }}/{{ $labels.workload }} on
+          {{ $labels.cluster }} loads packages with CVEs on CISA's Known Exploited Vulnerabilities catalog or
+          ENISA's exploited list, and the workload can be reached from outside the cluster, but only through
+          entries with a source filter (an internal gateway, an allow list): attackers use these CVEs now.
+          Update or mitigate. The Vulnerabilities dashboard lists the CVEs and how it is reached.
+        dashboard_url: GRAFANA_URL/d/kubescape-vulnerabilities/vulnerabilities?var-cluster={{ $labels.cluster }}&var-namespace={{ $labels.namespace }}&var-workload={{ $labels.workload }}
+      expr: |-
+        count by (cluster, namespace, workload, container) (
+          max by (cluster, namespace, workload, container, cve) (
+            kubescape_workload_finding{kev="true", exposed="true"}
+          )
+          unless on (cluster, namespace, workload) kubescape_workload_exposure_info{access!="restricted"}
         ) > 0
       for: 1h
       keep_firing_for: 15m

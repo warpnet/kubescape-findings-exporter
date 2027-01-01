@@ -114,7 +114,7 @@ EXPECT = {
     ("Exploitability", "lab", "all"): Spec(["Exploitability"], [(Has("select a namespace, workload, image or CVE"),)]),
     # --- Today ---
     ("Verdict", "lab", "relevant"): Spec(["Verdict"], [(Has(
-        "Action needed: 2 workloads", "1 exposed with a KEV CVE", "1 exposed with a loaded critical",
+        "Action needed: 2 workloads", "1 publicly exposed with a KEV CVE", "1 publicly exposed with a loaded critical",
         "2 with a fixable critical", "2 with a high EPSS", "1 with a critical without a fix"),)]),
     ("Verdict", "lab", "all"): Spec(["Verdict"], [(Raw("#E02F44"),)]),
     # Since yesterday: lab has a backfilled baseline a day ago (env/backfill.sh): litellm's alerts started, redis'
@@ -138,7 +138,7 @@ EXPECT = {
     ("Verdict", "prod", "all"): Spec(["Verdict"], [(Raw("#6E6E6E"),)]),
     # stage: alerts only pending (the first hour after a finding): grey, not green, and not "Data not current".
     ("Verdict", "stage", "relevant"): Spec(["Verdict"], [(Has(
-        "Pending: 1 workload", "after an hour", "1 exposed with a loaded critical", "1 with a high EPSS",
+        "Pending: 1 workload", "after an hour", "1 publicly exposed with a loaded critical", "1 with a high EPSS",
         # stage's EUVD feed is stale: the list of exploited CVEs may miss one.
         "exploit data is old"),)]),
     ("Verdict", "stage", "relevant", (("__k", "notcurrent"),)): Spec(["Verdict"], [(Lacks("Data not current",
@@ -161,6 +161,18 @@ EXPECT = {
     ("Verdict", "sla", "relevant"): Spec(["Verdict"], [(Has("Attention: 1 workload", "1 past the SLA deadline"),)]),
     ("Verdict", "sla", "all"): Spec(["Verdict"], [(Raw("#FF9830"),)]),
     ("Exposure status", "lab", "relevant"): Spec(["Exposure"], [(Has("Exposed: 1 workload"),)]),
+    # rst: lab with other ways in. litellm is only reachable through a restricted entry, so its alerts are the
+    # ...Restricted ones; alloy's entry has unknown access, which counts as public; keycloak has a public and a
+    # restricted entry and gets the public alert only (1 behind a restricted entry, not 2).
+    ("Verdict", "rst", "relevant"): Spec(["Verdict"], [(Has(
+        "Action needed: 3 workloads", "1 behind a restricted entry with a KEV CVE",
+        "2 publicly exposed with a loaded critical", "1 behind a restricted entry with a loaded critical"),)]),
+    ("Verdict", "rst", "relevant", (("__k", "nopublickev"),)): Spec(["Verdict"], [(Lacks(
+        "publicly exposed with a KEV CVE"),)]),
+    ("Exposure status", "rst", "relevant"): Spec(["Exposure"], [(Has("Exposed: 3 workloads"),)]),
+    # The to-do list counts the restricted KEV alert as KEV, like the public one.
+    ("To do today", "rst", "relevant", (("namespace", "litellm"),)): Spec(["Workload", "Why"], [
+        ("litellm/litellm", Has("KEV · EUVD · ransomware", "restricted")),]),
     ("Exposure status", "lab", "all"): Spec(["Exposure"], [(Raw("#E02F44"),)]),
     ("Exposure status", "dev", "relevant"): Spec(["Exposure"], [(Has("Not exposed", "no exposed workloads"),)]),
     ("Exposure status", "tool", "relevant"): Spec(["Exposure"], [(Has("No exposed risk", "1 exposed workload"),)]),
@@ -201,9 +213,9 @@ EXPECT = {
     ("Verdict", "lab", "relevant", (("__k", "link"),)): Spec(["Verdict"], [(Raw(
         "dtab=changes", "var-since=1d", "var-namespace=cache"),)]),
     ("Verdict", "lab", "relevant", (("__k", "nochange"),)): Spec(["Verdict"], [(NoRaw("var-change="),)]),
-    # Each category links to the Workloads tab with its workloads selected (KEVExposed: litellm only).
+    # Each category links to the Workloads tab with its workloads selected (KEVPublic: litellm only).
     ("Verdict", "lab", "relevant", (("__k", "catlink"),)): Spec(["Verdict"], [(Raw(
-        "dtab=workloads", "var-namespace=litellm&var-workload=litellm\">1 exposed with a KEV CVE"),)]),
+        "dtab=workloads", "var-namespace=litellm&var-workload=litellm\">1 publicly exposed with a KEV CVE"),)]),
     ("To do today", "lab", "relevant"): Spec(["Workload", "Container", "Why", "CVEs"], [
         ("litellm/litellm", "litellm", Has("KEV · EUVD · ransomware", "EPSS 93%", "public", "fixable critical"),
          "CVE-2026-1001 · +3 more"),

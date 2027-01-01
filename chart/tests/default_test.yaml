@@ -329,11 +329,173 @@ tests:
       prometheusRule.enabled: true
     asserts:
       - matchRegex:
-          path: spec.groups[1].rules[6].alert
+          path: spec.groups[1].rules[8].alert
           pattern: ^VulnerabilityRelevantOverdue$
       - matchRegex:
-          path: spec.groups[1].rules[6].expr
+          path: spec.groups[1].rules[8].expr
           pattern: kubescape_workload_finding_due_timestamp_seconds
+  - it: splits the exposure alerts into public and restricted
+    template: prometheusrule.yaml
+    set:
+      prometheusRule.enabled: true
+    asserts:
+      - equal:
+          path: spec.groups[1].rules[2].alert
+          value: VulnerabilityRelevantCriticalPublic
+      - equal:
+          path: spec.groups[1].rules[3].alert
+          value: VulnerabilityRelevantCriticalRestricted
+      - equal:
+          path: spec.groups[1].rules[4].alert
+          value: VulnerabilityRelevantKEVPublic
+      - equal:
+          path: spec.groups[1].rules[5].alert
+          value: VulnerabilityRelevantKEVRestricted
+      - matchRegex:
+          path: spec.groups[1].rules[2].expr
+          pattern: and on \(cluster, namespace, workload\) kubescape_workload_exposure_info\{access!="restricted"\}
+      - matchRegex:
+          path: spec.groups[1].rules[3].expr
+          pattern: unless on \(cluster, namespace, workload\) kubescape_workload_exposure_info\{access!="restricted"\}
+      - matchRegex:
+          path: spec.groups[1].rules[4].expr
+          pattern: kev="true", exposed="true"
+      - lengthEqual:
+          path: spec.groups[1].rules
+          count: 13
+  - it: switches an alert off
+    template: prometheusrule.yaml
+    set:
+      prometheusRule.enabled: true
+      prometheusRule.alerts.VulnerabilityRelevantOverdue.enabled: false
+    asserts:
+      - lengthEqual:
+          path: spec.groups[1].rules
+          count: 12
+      - equal:
+          path: spec.groups[1].rules[8].alert
+          value: KubescapeCveFeedStale
+  - it: switches an alert off when the value arrives as a string
+    template: prometheusrule.yaml
+    set:
+      prometheusRule.enabled: true
+      prometheusRule.alerts.VulnerabilityRelevantOverdue.enabled: "false"
+    asserts:
+      - lengthEqual:
+          path: spec.groups[1].rules
+          count: 12
+      - equal:
+          path: spec.groups[1].rules[8].alert
+          value: KubescapeCveFeedStale
+  - it: overrides severity and timing of one alert and leaves the rest alone
+    template: prometheusrule.yaml
+    set:
+      prometheusRule.enabled: true
+      prometheusRule.alerts.VulnerabilityRelevantCriticalRestricted:
+        severity: warning
+        for: 30m
+        keepFiringFor: 5m
+    asserts:
+      - equal:
+          path: spec.groups[1].rules[3].labels.severity
+          value: warning
+      - equal:
+          path: spec.groups[1].rules[3].for
+          value: 30m
+      - equal:
+          path: spec.groups[1].rules[3].keep_firing_for
+          value: 5m
+      - matchRegex:
+          path: spec.groups[1].rules[3].expr
+          pattern: unless on
+      - matchRegex:
+          path: spec.groups[1].rules[3].annotations.summary
+          pattern: ^\{\{ \$labels\.namespace \}\}/\{\{ \$labels\.workload \}\} container
+      - equal:
+          path: spec.groups[1].rules[2].labels.severity
+          value: critical
+      - equal:
+          path: spec.groups[1].rules[2].for
+          value: 1h
+      - equal:
+          path: spec.groups[1].rules[2].keep_firing_for
+          value: 15m
+  - it: keeps the recording rules whatever the alerts say
+    template: prometheusrule.yaml
+    set:
+      prometheusRule.enabled: true
+      prometheusRule.alerts.VulnerabilityRelevantCriticalFixable.enabled: false
+      prometheusRule.alerts.VulnerabilityRelevantCriticalUnfixed.enabled: false
+      prometheusRule.alerts.VulnerabilityRelevantCriticalPublic.enabled: false
+      prometheusRule.alerts.VulnerabilityRelevantCriticalRestricted.enabled: false
+      prometheusRule.alerts.VulnerabilityRelevantKEVPublic.enabled: false
+      prometheusRule.alerts.VulnerabilityRelevantKEVRestricted.enabled: false
+      prometheusRule.alerts.VulnerabilityRelevantKEV.enabled: false
+      prometheusRule.alerts.VulnerabilityRelevantHighEPSS.enabled: false
+      prometheusRule.alerts.VulnerabilityRelevantOverdue.enabled: false
+      prometheusRule.alerts.KubescapeCveFeedStale.enabled: false
+      prometheusRule.alerts.KubescapeCveFeedDataOld.enabled: false
+      prometheusRule.alerts.KubescapeCveExporterFailing.enabled: false
+      prometheusRule.alerts.KubescapeDailyScanMissing.enabled: false
+    asserts:
+      - lengthEqual:
+          path: spec.groups
+          count: 3
+      - equal:
+          path: spec.groups[0].rules[0].record
+          value: kubescape:container_digest:running
+      - lengthEqual:
+          path: spec.groups[1].rules
+          count: 4
+      - equal:
+          path: spec.groups[2].rules[0].alert
+          value: PostureRegression
+  - it: refuses an alert name it does not know
+    template: prometheusrule.yaml
+    set:
+      prometheusRule.enabled: true
+      prometheusRule.alerts.VulnerabilityRelevantCriticalExposed.severity: warning
+    asserts:
+      - failedTemplate:
+          errorPattern: VulnerabilityRelevantCriticalExposed
+  - it: refuses a severity the dashboard does not know
+    template: prometheusrule.yaml
+    set:
+      prometheusRule.enabled: true
+      prometheusRule.alerts.VulnerabilityRelevantKEVPublic.severity: page
+    asserts:
+      - failedTemplate:
+          errorPattern: severity "page".*critical, warning or info
+  - it: refuses a setting it does not know
+    template: prometheusrule.yaml
+    set:
+      prometheusRule.enabled: true
+      prometheusRule.alerts.VulnerabilityRelevantKEVPublic.enable: false
+    asserts:
+      - failedTemplate:
+          errorPattern: VulnerabilityRelevantKEVPublic.*"enable"
+  - it: refuses an alert setting that is not a map
+    template: prometheusrule.yaml
+    set:
+      prometheusRule.enabled: true
+      prometheusRule.alerts.VulnerabilityRelevantKEVPublic: false
+    asserts:
+      - failedTemplate:
+          errorPattern: VulnerabilityRelevantKEVPublic.*must be a map
+  - it: takes a zero for as a number
+    template: prometheusrule.yaml
+    set:
+      prometheusRule.enabled: true
+      prometheusRule.alerts.VulnerabilityRelevantKEVPublic.for: 0
+      prometheusRule.alerts.VulnerabilityRelevantKEVPublic.enabled: "False"
+      prometheusRule.alerts.VulnerabilityRelevantKEVRestricted.for: 0
+    asserts:
+      - equal:
+          path: spec.groups[1].rules[4].alert
+          value: VulnerabilityRelevantKEVRestricted
+      - equal:
+          path: spec.groups[1].rules[4].for
+          value: "0"
   - it: can switch the framework mapping off with an empty URL
     template: deployment.yaml
     set:
@@ -378,7 +540,7 @@ tests:
           path: spec.groups[1].rules[0].expr
           pattern: kubescape_workload_finding\{severity="critical", fixable="true"\}
       - matchRegex:
-          path: spec.groups[1].rules[9].expr
+          path: spec.groups[1].rules[11].expr
           pattern: namespace="kubescape", cronjob="kubevuln-scheduler"
       - notMatchRegexRaw:
           pattern: KUBESCAPE_NAMESPACE|GRAFANA_URL

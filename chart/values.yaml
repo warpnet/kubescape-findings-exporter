@@ -120,3 +120,15 @@ prometheusRule:
   # Base URL of the Grafana with the dashboards, e.g. https://grafana.example.com. Adds a dashboard_url annotation
   # with a link to the dashboard to every alert that has one; empty leaves it out.
   grafanaURL: ""
+  # Per alert name: enabled (default true), severity (critical, warning or info), for and keepFiringFor. An alert
+  # that is not listed keeps what files/rules.yaml gives it; a name or a setting the chart does not know fails the
+  # install. The recording rules are
+  # always rendered: the dashboards read them. The Vulnerabilities dashboard follows the alerts, so one that is
+  # switched off no longer counts in its verdict; to keep it there without a call, lower its severity instead.
+  #   VulnerabilityRelevantCriticalRestricted:
+  #     severity: warning
+  #   VulnerabilityRelevantHighEPSS:
+  #     for: 6h
+  #   VulnerabilityRelevantOverdue:
+  #     enabled: false
+  alerts: {}

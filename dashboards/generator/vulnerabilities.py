@@ -475,6 +475,10 @@ def plural(n, one, many):
     return f"CASE WHEN {n} = 1 THEN CONCAT({n}, {lit(one)}) ELSE CONCAT({n}, {lit(many)}) END"
 
 
+# The alerts for a loaded KEV or critical CVE behind an entry from outside the cluster, public or restricted.
+EXPOSED_ALERTS = ("KEVPublic", "KEVRestricted", "CriticalPublic", "CriticalRestricted")
+
+
 def alert_count(*names):
     alerts = ", ".join(lit(f"VulnerabilityRelevant{n}") for n in names)
     return f"COUNT(DISTINCT CASE WHEN alertname IN ({alerts}) THEN CONCAT(namespace, '/', workload) END)"
@@ -553,7 +557,10 @@ def banner(bg_sql, head_sql, sub_sql, right_sql=None):
 
 # The alert categories in the verdict's order and words. One GROUP BY over the alert names: six separate counts, texts
 # and link parameters for firing and pending did not fit in an expression's 10000 characters.
-_CATS = [("KEVExposed", "' exposed with a KEV CVE'"), ("CriticalExposed", "' exposed with a loaded critical'"),
+_CATS = [("KEVPublic", "' publicly exposed with a KEV CVE'"),
+         ("KEVRestricted", "' behind a restricted entry with a KEV CVE'"),
+         ("CriticalPublic", "' publicly exposed with a loaded critical'"),
+         ("CriticalRestricted", "' behind a restricted entry with a loaded critical'"),
          ("KEV", "CASE WHEN k = 1 THEN ' loads a KEV CVE (not exposed)' ELSE ' load a KEV CVE (not exposed)' END"),
          ("CriticalFixable", "' with a fixable critical'"), ("HighEPSS", "' with a high EPSS'"),
          ("CriticalUnfixed", "' with a critical without a fix'"), ("Overdue", "' past the SLA deadline'")]
@@ -697,8 +704,8 @@ SHIELD_OK_SMALL = shield("M9 12l2 2l4 -4", FIX_C, 16)
 
 def exposure_card():
     w, refs = with_views("al", "alp", "h", "x")
-    s = f"""{w}, c AS (SELECT {alert_count('KEVExposed', 'CriticalExposed')} AS n FROM al),
-cp AS (SELECT {alert_count('KEVExposed', 'CriticalExposed')} AS pn FROM alp),
+    s = f"""{w}, c AS (SELECT {alert_count(*EXPOSED_ALERTS)} AS n FROM al),
+cp AS (SELECT {alert_count(*EXPOSED_ALERTS)} AS pn FROM alp),
 m AS (SELECT COUNT(DISTINCT CONCAT(namespace, '/', workload)) AS m FROM x),
 v AS (SELECT c.n, cp.pn, m.m, CASE WHEN (SELECT COUNT(*) FROM h WHERE alertname IN {STALE_ALERTS}) > 0
     OR (SELECT __value__ FROM LS) < 0 THEN 1 ELSE 0 END AS unknown FROM c, cp, m)
@@ -717,8 +724,10 @@ SELECT {banner(
         + plural('m', ' exposed workload', ' exposed workloads') + ") END")} AS Exposure
 FROM v"""
     return table("Exposure status", "Can a loaded critical or KEV CVE be reached from outside the cluster? Red when "
-                 "VulnerabilityRelevantKEVExposed or VulnerabilityRelevantCriticalExposed fires, grey \"Exposure "
-                 "pending\" when one of them is pending (it fires after an hour if that stays so), green when neither; "
+                 "one of the ...Public or ...Restricted alerts for a KEV or a critical CVE fires "
+                 "(VulnerabilityRelevantKEVPublic, ...KEVRestricted, ...CriticalPublic, ...CriticalRestricted), grey "
+                 "\"Exposure pending\" when one of them is pending (it fires after an hour if that stays so), green "
+                 "when none; "
                  "the Exposure tab has the entry points. Follows Namespace and Workload only, like the verdict.", refs + FRESHNESS[:1]
                  + [sql(s)], html("Exposure"), "No data", header=False)
 
@@ -874,7 +883,8 @@ def todo():
     s = f"""{w}, td AS (
   SELECT namespace, workload, container,
     MAX(CASE severity WHEN 'critical' THEN 3 WHEN 'warning' THEN 2 ELSE 1 END) AS sevr,
-    MAX(CASE WHEN alertname IN ('VulnerabilityRelevantKEV', 'VulnerabilityRelevantKEVExposed') THEN 1 ELSE 0 END)
+    MAX(CASE WHEN alertname IN ('VulnerabilityRelevantKEV', 'VulnerabilityRelevantKEVPublic',
+      'VulnerabilityRelevantKEVRestricted') THEN 1 ELSE 0 END)
       AS a_kev,
     MAX(CASE WHEN alertname = 'VulnerabilityRelevantHighEPSS' THEN 1 ELSE 0 END) AS a_epss,
     MAX(CASE WHEN alertname = 'VulnerabilityRelevantCriticalFixable' THEN 1 ELSE 0 END) AS a_fix,
@@ -1749,8 +1759,9 @@ SELECT CONCAT({row}, '<div style="font-size:12px;margin:8px 12px 0;color:',
 FROM t, a"""
     return table("Risk behind the entry points", "Of the selected workloads: how many can be reached from outside "
                  "the cluster, and how many of those load a CVE on CISA's KEV catalog or ENISA's exploited list "
-                 "(VulnerabilityRelevantKEVExposed), "
-                 "a critical CVE (VulnerabilityRelevantCriticalExposed) or a CVE with an EPSS of 10% or more.",
+                 "(VulnerabilityRelevantKEVPublic or ...KEVRestricted), a critical CVE "
+                 "(VulnerabilityRelevantCriticalPublic or ...CriticalRestricted) or a CVE with an EPSS of 10% or "
+                 "more.",
                  refs + [sql(s)], html("Risk"), "No workloads", header=False)
 
 
