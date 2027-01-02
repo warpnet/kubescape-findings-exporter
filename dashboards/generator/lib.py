@@ -171,13 +171,18 @@ def grid(items):
         for p, x, y, w, h in items]}}
 
 
-def var(name, label, q, current, multi):
-    """A Prometheus query variable (label_values(...)); multi adds All = .*."""
+def var(name, label, selector, of, current, multi):
+    """A Prometheus query variable with the values of the label `of` in the series of selector; multi adds All = .*.
+
+    An instant query, not label_values(): with the time range "now to now" Grafana asks label_values() for the last
+    minute only, which is empty after a missed scrape or a restart of the exporter. An instant query looks back as
+    far as Prometheus does for any query (5 minutes)."""
+    q = f"query_result(count by ({of}) ({selector}))"
     spec = {"name": name, "label": label, "current": current, "hide": "dontHide", "refresh": "onTimeRangeChanged",
             "skipUrlSync": False,
             "query": {"kind": "DataQuery", "group": "prometheus", "version": "v0", "datasource": {"name": "prometheus"},
                       "spec": {"query": q, "refId": f"{name}-var"}},
-            "regex": "", "sort": "alphabeticalAsc", "definition": q, "options": [], "multi": multi,
+            "regex": f'/{of}="([^"]*)"/', "sort": "alphabeticalAsc", "definition": q, "options": [], "multi": multi,
             "includeAll": multi, "allowCustomValue": True}
     if multi:
         spec["allValue"] = ".*"

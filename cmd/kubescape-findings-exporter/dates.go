@@ -14,13 +14,25 @@ import (
 	"time"
 )
 
-// Dates is what the exporter remembers per CVE ID: when the CVE was published, and when this exporter first saw a fix
-// for it. No scan result holds either. FixSeen is only filled with a cache directory: without one every restart would
-// set every clock to now.
+// Dates is what the exporter remembers: per CVE ID when the CVE was published and when this exporter first saw a fix
+// for it, and per finding (seenKey) when it was seen on the cluster. No scan result holds any of them. FixSeen and
+// Seen are only filled with a cache directory: without one every restart would set every clock to now.
 type Dates struct {
 	Published map[string]time.Time `json:"published"`
 	FixSeen   map[string]time.Time `json:"fixSeen"`
+	Seen      map[string]Seen      `json:"seen"`
 }
+
+// Seen is when this exporter first and last saw a finding.
+type Seen struct {
+	First time.Time `json:"first"`
+	Last  time.Time `json:"last"`
+}
+
+// seenGrace is how long a finding may be missing before its first sighting is forgotten. A rollout or scan data that
+// lags takes a finding away for a round or an hour; that must not give it a new term. After a day it was fixed, and
+// a return is a new finding.
+const seenGrace = 24 * time.Hour
 
 const datesFile = "cve-dates.json"
 
@@ -107,7 +119,7 @@ func parseCVERecord(r io.Reader) (time.Time, error) {
 // loadDates reads the cache file in dir. The maps are never nil; a missing file is an empty cache. After an error the
 // caller starts empty too: the cache only saves lookups, and a broken one must not stop the exporter.
 func loadDates(dir string) (Dates, error) {
-	empty := Dates{Published: map[string]time.Time{}, FixSeen: map[string]time.Time{}}
+	empty := Dates{Published: map[string]time.Time{}, FixSeen: map[string]time.Time{}, Seen: map[string]Seen{}}
 	b, err := os.ReadFile(filepath.Join(dir, datesFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return empty, nil
@@ -124,6 +136,9 @@ func loadDates(dir string) (Dates, error) {
 	}
 	if d.FixSeen == nil {
 		d.FixSeen = empty.FixSeen
+	}
+	if d.Seen == nil {
+		d.Seen = empty.Seen
 	}
 	return d, nil
 }

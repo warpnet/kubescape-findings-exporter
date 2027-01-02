@@ -73,6 +73,8 @@ func TestDatesRoundTrip(t *testing.T) {
 	want := Dates{
 		Published: map[string]time.Time{"CVE-2024-1": time.Date(2024, 1, 2, 3, 4, 5, 6000000, time.UTC)},
 		FixSeen:   map[string]time.Time{"CVE-2024-1": day(t, "2026-12-30"), "GHSA-x": day(t, "2026-12-29")},
+		Seen: map[string]Seen{"app/Deployment/web/nginx/CVE-2024-1": {
+			First: day(t, "2026-12-28"), Last: day(t, "2026-12-30")}},
 	}
 	// Twice: the second write replaces the first.
 	for range 2 {
@@ -94,6 +96,11 @@ func TestDatesRoundTrip(t *testing.T) {
 			}
 		}
 		return true
+	}
+	k := "app/Deployment/web/nginx/CVE-2024-1"
+	g, w := got.Seen[k], want.Seen[k]
+	if len(got.Seen) != 1 || !g.First.Equal(w.First) || !g.Last.Equal(w.Last) {
+		t.Fatalf("seen: got %+v, want %+v", got.Seen, want.Seen)
 	}
 	if !same(got.Published, want.Published) || !same(got.FixSeen, want.FixSeen) {
 		t.Fatalf("got %+v, want %+v", got, want)
@@ -122,6 +129,17 @@ func TestLoadDatesTolerates(t *testing.T) {
 	}
 	if d, err = loadDates(dir); err != nil || d.FixSeen == nil {
 		t.Fatalf("one map: got %+v, %v", d, err)
+	}
+	// A file of a version that did not remember the sightings yet keeps its dates.
+	old := `{"published":{},"fixSeen":{"CVE-2024-1":"2026-12-30T00:00:00Z"}}`
+	if err := os.WriteFile(filepath.Join(dir, datesFile), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if d, err = loadDates(dir); err != nil || d.Seen == nil || len(d.FixSeen) != 1 {
+		t.Fatalf("a file without sightings: got %+v, %v", d, err)
+	}
+	if d, _ = loadDates(t.TempDir()); d.Seen == nil {
+		t.Fatal("no file: want an empty map of sightings")
 	}
 }
 

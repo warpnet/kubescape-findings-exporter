@@ -56,12 +56,13 @@ func main() {
 	var sla SLA
 	flag.DurationVar(&sla.Exploited, "sla-exploited", 0,
 		"SLA: time to remove a CVE after it was listed as exploited (CISA KEV, ENISA EUVD), e.g. 48h; 0 disables")
-	flag.DurationVar(&sla.Critical, "sla-critical", 0,
-		"SLA: time to remove a critical CVE after it was published, e.g. 168h; 0 disables")
-	flag.DurationVar(&sla.High, "sla-high", 0,
-		"SLA: time to remove a high CVE after it was published, e.g. 336h; 0 disables")
-	flag.DurationVar(&sla.Other, "sla-other", 0,
-		"SLA: time to remove any other CVE after it was published, e.g. 720h; 0 disables")
+	flag.DurationVar(&sla.Critical, "sla-critical", 0, "SLA: time to remove a critical CVE, e.g. 168h; 0 disables")
+	flag.DurationVar(&sla.High, "sla-high", 0, "SLA: time to remove a high CVE, e.g. 336h; 0 disables")
+	flag.DurationVar(&sla.Other, "sla-other", 0, "SLA: time to remove any other CVE, e.g. 720h; 0 disables")
+	flag.StringVar(&sla.From, "sla-from", fromFix,
+		"SLA: the moment the terms count from: fix (this exporter first saw a fix; no deadline without one), seen "+
+			"(this exporter first saw the finding on the cluster) or published (the CVE was published). fix and seen "+
+			"need --cache-dir")
 	findingsLog := flag.Bool("findings-log", false,
 		"write the findings as JSON lines to stdout, for the cluster's log pipeline: every finding at start and every "+
 			"--snapshot-interval, and each one that opens, changes or resolves; needs --cluster-name")
@@ -106,6 +107,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	if !slices.Contains([]string{fromFix, fromSeen, fromPublished}, sla.From) {
+		slog.Error("--sla-from must be fix, seen or published", "value", sla.From)
+		os.Exit(2)
+	}
+	if sla.From != fromPublished && *cacheDir == "" && sla != (SLA{From: sla.From}) {
+		// Not an error: the exporter is useful without deadlines, and a restart must not start every clock again.
+		slog.Warn("no SLA deadlines: --sla-from needs --cache-dir to remember its moments across restarts",
+			"sla-from", sla.From)
+	}
 	var dates Dates
 	if *cacheDir != "" {
 		// A broken cache costs the lookups again and restarts the fix clocks; it must not keep the exporter down.

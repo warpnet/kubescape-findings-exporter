@@ -36,8 +36,11 @@ Use the `lib` version in anything new.
 ## Conventions
 
 - `metadata.name` is the uid and the URL (`/d/<uid>/...`), fixed and readable; the file is `<uid>.json`.
-- Variables: `cluster` first, from `label_values(<the dashboard's own metric>, cluster)` so only clusters with data
-  are offered, single value without a default. Then `namespace`, `workload` and the rest (multi-value, All = `.*`).
+- Variables: `cluster` first, from the dashboard's own metric so only clusters with data are offered, single value
+  without a default. Every query variable is an instant query (`query_result(count by (<label>) (<series>))`), not
+  `label_values()`: with the time range "now to now" Grafana asks `label_values()` for the last minute only, which
+  is empty after a missed scrape or a restart of the exporter. Then `namespace`, `workload` and the rest
+  (multi-value, All = `.*`).
   Prefer column filters to hidden variables: a hidden variable stays in the URL, follows the user to other tabs and
   narrows a table nobody sees narrowed. `check.py` fails on a hidden variable, unless it is kept out of the URL
   (`skipUrlSync`): such a one narrows nothing and only shows or hides a tab.
@@ -253,16 +256,17 @@ stale.
   Workloads table (access, entry points, loaded CVEs as severity bars, KEV, EPSS, Fixable), KEV first, then loaded
   criticals, then the most open access; last, every entry point (route, Ingress or LoadBalancer/NodePort Service), with
   the hostname linking to the site.
-- **SLA**: only on a cluster whose exporter has SLA terms (a hidden variable, `has_sla`, is the cluster's name when
-  the exporter serves `kubescape_workload_finding_due_timestamp_seconds`, and Grafana shows the tab by it): without
-  terms the columns would take room from everyone who does not use them. Three numbers (overdue in red, due within
-  7 days in orange, on track in green) and one row per loaded CVE of a running workload container with a deadline,
-  the most overdue first: the status, the time over or left, the deadline, the term that set it, the day the CVE
-  was published and the day the exporter first saw a fix (`kubescape_cve_fix_seen_timestamp_seconds`, only with its
-  cache volume; it does not move the deadline). It follows the filters at the top. The verdict and "To do today" on
-  the Overview tab count `VulnerabilityRelevantOverdue` like the other vulnerability alerts, the latter with an
-  "overdue" chip that says by how much. On the Changes tab a CVE whose deadline passed since the comparison moment
-  has the reason "past SLA deadline", also when nothing else about it changed.
+- **SLA**: only on a cluster whose exporter has SLA terms (a hidden variable, `has_sla`, is the cluster's name when the
+  exporter serves `kubescape_workload_finding_due_timestamp_seconds`, and Grafana shows the tab by it): without terms
+  the columns would take room from everyone who does not use them. Three numbers (overdue in red, due within 7 days in
+  orange, on track in green) and one row per loaded CVE of a running workload container with a deadline, the most
+  overdue first: the status, the time over or left, the deadline, the moment its term counts from
+  (`kubescape_workload_finding_sla_start_timestamp_seconds`; which moment follows the exporter's `--sla-from`), the term
+  that set it, the day the CVE was published and the day the exporter first saw a fix
+  (`kubescape_cve_fix_seen_timestamp_seconds`, only with its cache volume). It follows the filters at the top. The
+  verdict and "To do today" on the Overview tab count `VulnerabilityRelevantOverdue` like the other vulnerability
+  alerts, the latter with an "overdue" chip that says by how much. On the Changes tab a CVE whose deadline passed since
+  the comparison moment has the reason "past SLA deadline", also when nothing else about it changed.
 - **Trends and data**: the age of the data (EPSS and KEV data, the exporter's last list, the daily scan, the feed
   downloads) as coloured numbers, red once the matching health alert fires, with the threshold under each, and the
   number of running images without any scan (red above 0, listed on the Images tab). Below, the loaded CVEs per day as

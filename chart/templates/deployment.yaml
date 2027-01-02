@@ -1,3 +1,17 @@
+{{- $sla := .Values.sla }}
+{{- if not (has $sla.from (list "fix" "seen" "published")) }}
+{{- fail (printf "sla.from %q must be fix, seen or published" (toString $sla.from)) }}
+{{- end }}
+{{- /* A term from the fix or the first sighting counts from a moment only the exporter remembers: without a volume a
+       restart would start every clock again, so the exporter gives no deadlines then. Say so at install. */}}
+{{- $terms := false }}
+{{- range list $sla.exploited $sla.critical $sla.high $sla.other }}
+{{- if not (has (toString .) (list "0" "0s" "0m" "0h")) }}{{ $terms = true }}{{ end }}
+{{- end }}
+{{- if and $terms (ne $sla.from "published") (not .Values.persistence.enabled) }}
+{{- fail (printf "sla.from %q needs persistence.enabled: %s" $sla.from
+      "the exporter remembers that moment on the volume. Enable persistence or set sla.from to published") }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -49,6 +63,7 @@ spec:
             - --sla-critical={{ .Values.sla.critical }}
             - --sla-high={{ .Values.sla.high }}
             - --sla-other={{ .Values.sla.other }}
+            - --sla-from={{ .Values.sla.from }}
             {{- if .Values.persistence.enabled }}
             - --cache-dir=/cache
             {{- end }}

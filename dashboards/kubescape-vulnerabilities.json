@@ -67,13 +67,13 @@
               "name": "prometheus"
             },
             "spec": {
-              "query": "label_values(kubescape_image_info, cluster)",
+              "query": "query_result(count by (cluster) (kubescape_image_info))",
               "refId": "cluster-var"
             }
           },
-          "regex": "",
+          "regex": "/cluster=\"([^\"]*)\"/",
           "sort": "alphabeticalAsc",
-          "definition": "label_values(kubescape_image_info, cluster)",
+          "definition": "query_result(count by (cluster) (kubescape_image_info))",
           "options": [],
           "multi": false,
           "includeAll": false,
@@ -104,13 +104,13 @@
               "name": "prometheus"
             },
             "spec": {
-              "query": "label_values(kube_pod_container_info{cluster=\"$cluster\"}, namespace)",
+              "query": "query_result(count by (namespace) (kube_pod_container_info{cluster=\"$cluster\"}))",
               "refId": "namespace-var"
             }
           },
-          "regex": "",
+          "regex": "/namespace=\"([^\"]*)\"/",
           "sort": "alphabeticalAsc",
-          "definition": "label_values(kube_pod_container_info{cluster=\"$cluster\"}, namespace)",
+          "definition": "query_result(count by (namespace) (kube_pod_container_info{cluster=\"$cluster\"}))",
           "options": [],
           "multi": true,
           "includeAll": true,
@@ -142,13 +142,13 @@
               "name": "prometheus"
             },
             "spec": {
-              "query": "label_values(namespace_workload_pod:kube_pod_owner:relabel{cluster=\"$cluster\", namespace=~\"$namespace\"}, workload)",
+              "query": "query_result(count by (workload) (namespace_workload_pod:kube_pod_owner:relabel{cluster=\"$cluster\", namespace=~\"$namespace\"}))",
               "refId": "workload-var"
             }
           },
-          "regex": "",
+          "regex": "/workload=\"([^\"]*)\"/",
           "sort": "alphabeticalAsc",
-          "definition": "label_values(namespace_workload_pod:kube_pod_owner:relabel{cluster=\"$cluster\", namespace=~\"$namespace\"}, workload)",
+          "definition": "query_result(count by (workload) (namespace_workload_pod:kube_pod_owner:relabel{cluster=\"$cluster\", namespace=~\"$namespace\"}))",
           "options": [],
           "multi": true,
           "includeAll": true,
@@ -180,13 +180,13 @@
               "name": "prometheus"
             },
             "spec": {
-              "query": "label_values(kubescape_image_info{cluster=\"$cluster\"}, image)",
+              "query": "query_result(count by (image) (kubescape_image_info{cluster=\"$cluster\"}))",
               "refId": "image-var"
             }
           },
-          "regex": "",
+          "regex": "/image=\"([^\"]*)\"/",
           "sort": "alphabeticalAsc",
-          "definition": "label_values(kubescape_image_info{cluster=\"$cluster\"}, image)",
+          "definition": "query_result(count by (image) (kubescape_image_info{cluster=\"$cluster\"}))",
           "options": [],
           "multi": true,
           "includeAll": true,
@@ -218,13 +218,13 @@
               "name": "prometheus"
             },
             "spec": {
-              "query": "label_values(kubescape_image_vulnerability{cluster=\"$cluster\", image=~\"$image\"}, cve)",
+              "query": "query_result(count by (cve) (kubescape_image_vulnerability{cluster=\"$cluster\", image=~\"$image\"}))",
               "refId": "cve-var"
             }
           },
-          "regex": "",
+          "regex": "/cve=\"([^\"]*)\"/",
           "sort": "alphabeticalAsc",
-          "definition": "label_values(kubescape_image_vulnerability{cluster=\"$cluster\", image=~\"$image\"}, cve)",
+          "definition": "query_result(count by (cve) (kubescape_image_vulnerability{cluster=\"$cluster\", image=~\"$image\"}))",
           "options": [],
           "multi": true,
           "includeAll": true,
@@ -356,13 +356,13 @@
               "name": "prometheus"
             },
             "spec": {
-              "query": "label_values(kubescape_workload_finding_due_timestamp_seconds{cluster=\"$cluster\"}, cluster)",
+              "query": "query_result(count by (cluster) (kubescape_workload_finding_due_timestamp_seconds{cluster=\"$cluster\"}))",
               "refId": "has_sla-var"
             }
           },
-          "regex": "",
+          "regex": "/cluster=\"([^\"]*)\"/",
           "sort": "alphabeticalAsc",
-          "definition": "label_values(kubescape_workload_finding_due_timestamp_seconds{cluster=\"$cluster\"}, cluster)",
+          "definition": "query_result(count by (cluster) (kubescape_workload_finding_due_timestamp_seconds{cluster=\"$cluster\"}))",
           "options": [],
           "multi": false,
           "includeAll": false,
@@ -10990,7 +10990,7 @@
             "spec": {
               "options": {
                 "mode": "markdown",
-                "content": "**SLA**: the deadline of each loaded CVE of a running workload, from the SLA terms set on the exporter. **Overdue** findings are past their deadline and fire the overdue alert; **due soon** ones have less than 7 days left."
+                "content": "**SLA**: the deadline of each loaded CVE of a running workload, from the SLA terms set on the exporter and the moment it counts them from (by default the first fix it saw, so a CVE without a fix has no deadline). **Overdue** findings are past their deadline and fire the overdue alert; **due soon** ones have less than 7 days left."
               },
               "fieldConfig": {
                 "defaults": {},
@@ -11132,7 +11132,7 @@
         "spec": {
           "id": 45,
           "title": "SLA deadlines",
-          "description": "One row per loaded CVE of a running workload container with an SLA deadline, the most overdue first. Status: overdue (red, past its deadline: the VulnerabilityRelevantOverdue alert), due soon (orange, within 7 days) or on track (green). Term: the SLA term that set the deadline (exploited, critical, high or other); the earliest one that applies counts. Deadline: the day the CVE was published plus its severity's term, or the day a catalog listed it as exploited plus that term, whichever is earlier. Published: the day the CVE was published. Fix seen: the day the exporter first saw a fix for it, which is not the day the fix was released (only with the exporter's cache volume). Click a workload or CVE to open it on its tab.",
+          "description": "One row per loaded CVE of a running workload container with an SLA deadline, the most overdue first. Status: overdue (red, past its deadline: the VulnerabilityRelevantOverdue alert), due soon (orange, within 7 days) or on track (green). Term: the SLA term that set the deadline (exploited, critical, high or other); the earliest one that applies counts. Deadline: the day in Counted from plus the term. Counted from: the moment the term started, by the exporter's --sla-from: the day it first saw a fix (the default; a CVE without a fix has no deadline and is not listed), the day it first saw the finding on the cluster, or the day the CVE was published. The exploited term counts from the day a catalog listed the CVE when that is later. Published: the day the CVE was published. Fix seen: the day the exporter first saw a fix for it, which is not the day the fix was released (only with the exporter's cache volume). Click a workload or CVE to open it on its tab.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -11191,6 +11191,27 @@
                         "name": "prometheus"
                       },
                       "spec": {
+                        "expr": "(max by (namespace, workload, container, cve) (kubescape_workload_finding_sla_start_timestamp_seconds{cluster=\"$cluster\", namespace=~\"$namespace\", workload=~\"$workload\", cve=~\"$cve\"})) or label_replace(label_replace(label_replace(label_replace(vector(-1), \"namespace\", \"-\", \"\", \"\"), \"workload\", \"-\", \"\", \"\"), \"container\", \"-\", \"\", \"\"), \"cve\", \"-\", \"\", \"\")",
+                        "format": "table",
+                        "instant": true,
+                        "range": false
+                      }
+                    },
+                    "refId": "PDS",
+                    "hidden": true
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "prometheus"
+                      },
+                      "spec": {
                         "expr": "(max by (cve) (kubescape_cve_published_timestamp_seconds{cluster=\"$cluster\"})) or label_replace(vector(-1), \"cve\", \"-\", \"\", \"\")",
                         "format": "table",
                         "instant": true,
@@ -11234,7 +11255,7 @@
                       },
                       "spec": {
                         "type": "sql",
-                        "expression": "WITH f AS (SELECT namespace, workload, container, cve, MAX(CASE severity WHEN 'critical' THEN 3 WHEN 'high' THEN 2 WHEN 'medium' THEN 1 ELSE 0 END) AS sevr, MAX(CASE WHEN fixable = 'true' THEN 1 ELSE 0 END) AS fix, MAX(CASE WHEN kev = 'true' THEN 1 ELSE 0 END) AS kev, MAX(CASE WHEN exposed = 'true' THEN 1 ELSE 0 END) AS exp, MAX(CASE WHEN kev = 'true' OR epss_high = 'true' THEN 1 ELSE 0 END) AS xpl, MIN(CAST(priority AS SIGNED)) AS prio FROM PF WHERE __value__ >= 0 GROUP BY namespace, workload, container, cve), due AS (SELECT namespace, workload, container, cve, MIN(__value__) AS due_at, MIN(sla) AS sla FROM PD WHERE __value__ >= 0 GROUP BY namespace, workload, container, cve), pub AS (SELECT cve, __value__ AS published FROM PP WHERE __value__ >= 0), fxs AS (SELECT cve, __value__ AS seen FROM PFS WHERE __value__ >= 0) , d AS (SELECT due.*, f.sevr, due.due_at - UNIX_TIMESTAMP() AS lft FROM due JOIN f ON f.namespace = due.namespace AND f.workload = due.workload AND f.container = due.container AND f.cve = due.cve) SELECT CASE WHEN d.lft < 0 THEN 'overdue' WHEN d.lft < 604800 THEN 'due soon' ELSE 'on track' END AS Status, CASE WHEN d.lft < 0 THEN CONCAT('<span style=\"background:#E02F44;color:#fff;border-radius:10px;padding:1px 9px;font-size:12px;font-weight:600;margin-right:4px\">', REPLACE(CONCAT(CASE WHEN -d.lft >= 86400 THEN CONCAT(CAST(FLOOR((-d.lft) / 86400) AS SIGNED), 'd') ELSE CONCAT(CAST(FLOOR((-d.lft) / 3600) AS SIGNED), 'h') END, ' over'), ' ', '&nbsp;'), '</span>') WHEN d.lft < 604800 THEN CONCAT('<span style=\"background:#FF9830;color:#fff;border-radius:10px;padding:1px 9px;font-size:12px;font-weight:600;margin-right:4px\">', REPLACE(CONCAT(CASE WHEN d.lft >= 86400 THEN CONCAT(CAST(FLOOR((d.lft) / 86400) AS SIGNED), 'd') ELSE CONCAT(CAST(FLOOR((d.lft) / 3600) AS SIGNED), 'h') END, ' left'), ' ', '&nbsp;'), '</span>') ELSE CONCAT(CASE WHEN d.lft >= 86400 THEN CONCAT(CAST(FLOOR((d.lft) / 86400) AS SIGNED), 'd') ELSE CONCAT(CAST(FLOOR((d.lft) / 3600) AS SIGNED), 'h') END, ' left') END AS `Time`, d.due_at * 1000 AS deadline, d.sla AS Term, CASE d.sevr WHEN 3 THEN 'critical' WHEN 2 THEN 'high' WHEN 1 THEN 'medium' ELSE '' END AS Severity, CONCAT(d.namespace, '/', d.workload) AS Workload, d.namespace AS ns, d.workload AS wl, d.container AS Container, d.cve AS CVE, pub.published * 1000 AS published, fxs.seen * 1000 AS fixseen FROM d LEFT JOIN pub ON pub.cve = d.cve LEFT JOIN fxs ON fxs.cve = d.cve ORDER BY d.due_at, d.sevr DESC, d.namespace, d.workload, d.container, d.cve"
+                        "expression": "WITH f AS (SELECT namespace, workload, container, cve, MAX(CASE severity WHEN 'critical' THEN 3 WHEN 'high' THEN 2 WHEN 'medium' THEN 1 ELSE 0 END) AS sevr, MAX(CASE WHEN fixable = 'true' THEN 1 ELSE 0 END) AS fix, MAX(CASE WHEN kev = 'true' THEN 1 ELSE 0 END) AS kev, MAX(CASE WHEN exposed = 'true' THEN 1 ELSE 0 END) AS exp, MAX(CASE WHEN kev = 'true' OR epss_high = 'true' THEN 1 ELSE 0 END) AS xpl, MIN(CAST(priority AS SIGNED)) AS prio FROM PF WHERE __value__ >= 0 GROUP BY namespace, workload, container, cve), due AS (SELECT namespace, workload, container, cve, MIN(__value__) AS due_at, MIN(sla) AS sla FROM PD WHERE __value__ >= 0 GROUP BY namespace, workload, container, cve), dst AS (SELECT namespace, workload, container, cve, MIN(__value__) AS start_at FROM PDS WHERE __value__ >= 0 GROUP BY namespace, workload, container, cve), pub AS (SELECT cve, __value__ AS published FROM PP WHERE __value__ >= 0), fxs AS (SELECT cve, __value__ AS seen FROM PFS WHERE __value__ >= 0) , d AS (SELECT due.*, f.sevr, due.due_at - UNIX_TIMESTAMP() AS lft FROM due JOIN f ON f.namespace = due.namespace AND f.workload = due.workload AND f.container = due.container AND f.cve = due.cve) SELECT CASE WHEN d.lft < 0 THEN 'overdue' WHEN d.lft < 604800 THEN 'due soon' ELSE 'on track' END AS Status, CASE WHEN d.lft < 0 THEN CONCAT('<span style=\"background:#E02F44;color:#fff;border-radius:10px;padding:1px 9px;font-size:12px;font-weight:600;margin-right:4px\">', REPLACE(CONCAT(CASE WHEN -d.lft >= 86400 THEN CONCAT(CAST(FLOOR((-d.lft) / 86400) AS SIGNED), 'd') ELSE CONCAT(CAST(FLOOR((-d.lft) / 3600) AS SIGNED), 'h') END, ' over'), ' ', '&nbsp;'), '</span>') WHEN d.lft < 604800 THEN CONCAT('<span style=\"background:#FF9830;color:#fff;border-radius:10px;padding:1px 9px;font-size:12px;font-weight:600;margin-right:4px\">', REPLACE(CONCAT(CASE WHEN d.lft >= 86400 THEN CONCAT(CAST(FLOOR((d.lft) / 86400) AS SIGNED), 'd') ELSE CONCAT(CAST(FLOOR((d.lft) / 3600) AS SIGNED), 'h') END, ' left'), ' ', '&nbsp;'), '</span>') ELSE CONCAT(CASE WHEN d.lft >= 86400 THEN CONCAT(CAST(FLOOR((d.lft) / 86400) AS SIGNED), 'd') ELSE CONCAT(CAST(FLOOR((d.lft) / 3600) AS SIGNED), 'h') END, ' left') END AS `Time`, d.due_at * 1000 AS deadline, dst.start_at * 1000 AS start, d.sla AS Term, CASE d.sevr WHEN 3 THEN 'critical' WHEN 2 THEN 'high' WHEN 1 THEN 'medium' ELSE '' END AS Severity, CONCAT(d.namespace, '/', d.workload) AS Workload, d.namespace AS ns, d.workload AS wl, d.container AS Container, d.cve AS CVE, pub.published * 1000 AS published, fxs.seen * 1000 AS fixseen FROM d LEFT JOIN dst ON dst.namespace = d.namespace AND dst.workload = d.workload AND dst.container = d.container AND dst.cve = d.cve LEFT JOIN pub ON pub.cve = d.cve LEFT JOIN fxs ON fxs.cve = d.cve ORDER BY d.due_at, d.sevr DESC, d.namespace, d.workload, d.container, d.cve"
                       }
                     },
                     "refId": "SQL",
@@ -11410,6 +11431,30 @@
                       {
                         "id": "displayName",
                         "value": "Deadline"
+                      },
+                      {
+                        "id": "unit",
+                        "value": "time:DD-MM-YYYY"
+                      },
+                      {
+                        "id": "custom.width",
+                        "value": 125
+                      },
+                      {
+                        "id": "noValue",
+                        "value": "\u2013"
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byName",
+                      "options": "start"
+                    },
+                    "properties": [
+                      {
+                        "id": "displayName",
+                        "value": "Counted from"
                       },
                       {
                         "id": "unit",

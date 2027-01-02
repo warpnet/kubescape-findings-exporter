@@ -15,21 +15,35 @@ type Finding struct {
 	Namespace, Workload, Kind, Container, Digest, CVE, Severity string
 	Fixable, KEV, Exposed, EPSSHigh                             bool
 	Priority                                                    int
-	// Due is when the finding should be gone by and SLA the term that set it; zero and empty when no term applies or
-	// the date a term counts from is not known.
-	Due time.Time
-	SLA string
+	// Due is when the finding should be gone by, SLA the term that set it and From the moment that term counts from;
+	// zero and empty when no term applies or that moment is not known.
+	Due, From time.Time
+	SLA       string
 }
 
 // SLA is how long a finding may stay open, per term; zero switches a term off. Every organisation has its own terms,
 // so all are off unless set.
-type SLA struct{ Exploited, Critical, High, Other time.Duration }
+//
+// From is the moment a term counts from. A deadline should measure what the operator of the cluster can act on, so
+// the default is the fix: a CVE without one has nothing to do yet.
+type SLA struct {
+	Exploited, Critical, High, Other time.Duration
+	From                             string // fromFix (also when empty), fromSeen or fromPublished
+}
 
-// deadline is when a finding should be gone by, and the term that says so. The severity terms count from the day the
-// CVE was published, the exploited term from the day a catalog listed it: 48 hours after publication would be over
-// before most CVEs are listed. The earliest of the two wins, so a CVE that is already overdue does not get new time
-// when it is listed. A zero time means no deadline: unknown is not overdue.
-func deadline(severity string, published, listed time.Time, sla SLA) (time.Time, string) {
+const (
+	fromFix       = "fix"       // this exporter first saw a fix for the CVE; a finding without one has no deadline
+	fromSeen      = "seen"      // this exporter first saw the finding on the cluster
+	fromPublished = "published" // the day the CVE was published
+)
+
+// deadline is when a finding should be gone by, the moment that was counted from and the term that says so. The
+// severity terms count from start, the moment sla.From names. The exploited term counts from the later of start and
+// the day a catalog listed the CVE: the listing is what makes it urgent, and before start there was nothing to act
+// on. With fromPublished it counts from the listing alone: 48 hours after publication would be over before most
+// CVEs are listed. The earliest of the two wins, so a CVE that is already overdue does not get new time when it is
+// listed. A zero time means no deadline: unknown is not overdue.
+func deadline(severity string, start, listed time.Time, sla SLA) (due, from time.Time, name string) {
 	term, name := sla.Other, "other"
 	switch severity {
 	case "critical":
@@ -37,18 +51,30 @@ func deadline(severity string, published, listed time.Time, sla SLA) (time.Time,
 	case "high":
 		term, name = sla.High, "high"
 	}
-	var due time.Time
-	if term > 0 && !published.IsZero() {
-		due = published.Add(term)
+	if term > 0 && !start.IsZero() {
+		due, from = start.Add(term), start
 	} else {
 		name = ""
 	}
-	if sla.Exploited > 0 && !listed.IsZero() {
-		if d := listed.Add(sla.Exploited); due.IsZero() || d.Before(due) {
-			due, name = d, "exploited"
+	if sla.From != fromPublished {
+		if start.IsZero() {
+			return due, from, name
+		}
+		if !listed.IsZero() && listed.Before(start) {
+			listed = start
 		}
 	}
-	return due, name
+	if sla.Exploited > 0 && !listed.IsZero() {
+		if d := listed.Add(sla.Exploited); due.IsZero() || d.Before(due) {
+			due, from, name = d, listed, "exploited"
+		}
+	}
+	return due, from, name
+}
+
+// seenKey names a finding in Dates.Seen. Without the digest: a new image that still has the CVE keeps its clock.
+func seenKey(f Finding) string {
+	return f.Namespace + "/" + f.Kind + "/" + f.Workload + "/" + f.Container + "/" + f.CVE
 }
 
 // priority is the first tier that matches, in the order the dashboard sorts by. It is for sorting only: the alerts
@@ -76,9 +102,8 @@ func priority(f Finding) int {
 // so each run would read as a new and then a resolved workload.
 var findingKinds = map[string]bool{"Deployment": true, "StatefulSet": true, "DaemonSet": true}
 
-// BuildFindings joins the snapshot with the KEV and EPSS feeds and the publication dates; each may be nil. Sorted.
-func BuildFindings(s Snapshot, exploited map[string]Exploited, epss map[string]EPSS, published map[string]time.Time,
-	sla SLA) []Finding {
+// BuildFindings joins the snapshot with the KEV and EPSS feeds and the remembered dates; each may be nil. Sorted.
+func BuildFindings(s Snapshot, exploited map[string]Exploited, epss map[string]EPSS, dates Dates, sla SLA) []Finding {
 	type running struct{ namespace, container, digest string }
 	runs := map[running]bool{}
 	for _, r := range s.Running {
@@ -132,7 +157,19 @@ func BuildFindings(s Snapshot, exploited map[string]Exploited, epss map[string]E
 		f.Priority = priority(*f)
 		// After the loop above: the term depends on the severity, which the last package may have raised.
 		cve := cmp.Or(s.Aliases[f.CVE], f.CVE)
-		f.Due, f.SLA = deadline(f.Severity, published[cve], exploited[cve].Added, sla)
+		var start time.Time
+		switch sla.From {
+		case fromPublished:
+			start = dates.Published[cve]
+		case fromSeen:
+			start = dates.Seen[seenKey(*f)].First
+		default:
+			// The date is per CVE: another image may have a fix where this one has none.
+			if f.Fixable {
+				start = dates.FixSeen[cve]
+			}
+		}
+		f.Due, f.From, f.SLA = deadline(f.Severity, start, exploited[cve].Added, sla)
 		out = append(out, *f)
 	}
 	sortBy(out, func(f Finding) []string {

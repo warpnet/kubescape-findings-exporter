@@ -172,26 +172,45 @@ default. Set them in the chart (`0` switches a term off; the unit is hours):
 
 ```yaml
 sla:
-  exploited: 48h   # listed as exploited by CISA or ENISA: gone within 48 hours of the listing
-  critical: 168h   # critical: within 7 days of publication
-  high: 336h       # high: within 14 days of publication
-  other: 720h      # everything else: within 30 days of publication
-persistence:
-  enabled: true    # keeps the dates across restarts, see below
+  from: fix        # the moment the terms count from, see below
+  exploited: 48h   # listed as exploited by CISA or ENISA: gone within 48 hours
+  critical: 168h   # critical: within 7 days
+  high: 336h       # high: within 14 days
+  other: 720h      # everything else: within 30 days
 ```
 
 With a term set, every finding gets a deadline in `kubescape_workload_finding_due_timestamp_seconds`, the dashboard
 gets an SLA tab that lists them and `VulnerabilityRelevantOverdue` fires when it has passed.
 
-- The severity terms count from the day the CVE was published, the exploited term from the day CISA or ENISA listed
-  it (the earliest of the two). They run whether a fix exists or not; the `fixable` label of the finding tells the
-  two apart.
+`sla.from` is the moment the terms count from:
+
+| `from` | A term counts from | No deadline when |
+|--------|--------------------|------------------|
+| `fix` (default) | the moment the exporter first saw a fix for the CVE | the finding has no fix |
+| `seen` | the moment the exporter first saw the finding on the cluster | never |
+| `published` | the day the CVE was published, whether a fix exists or not | the date is not known yet |
+
+- The default measures what you can act on: a CVE without a fix has nothing to deploy yet. It stays visible through
+  `VulnerabilityRelevantCriticalUnfixed` and the other tabs of the dashboard.
+- The exploited term counts from the later of that moment and the day CISA or ENISA listed the CVE. With
+  `published` it counts from the listing alone.
 - A finding has one deadline: the earliest term that applies, named in the `sla` label. A critical CVE that is
   listed as exploited after its 7 days is overdue; it does not get 48 new hours.
-- A finding whose CVE has no known publication date and is not listed has no deadline: unknown is not overdue.
-- The exporter asks cve.org for the publication date once per CVE, which takes minutes for a cluster's first few
-  thousand CVEs. Without `persistence` it asks again after every restart and the alert resolves until the dates are
-  back and its `for: 1h` has passed again. Enable it if you page on the alert.
+  `kubescape_workload_finding_sla_start_timestamp_seconds` is the moment that term counts from, the "Counted from"
+  column of the SLA tab.
+- "First saw" is what the exporter itself remembers, on its volume (`persistence`, on by default). The moment of a
+  fix is not the day the fix was released: the scan results do not hold that. At the first start with a volume,
+  every fix and every finding that is already there starts at that moment.
+- A finding is remembered per workload, container and CVE, not per image: a new image that still has the CVE keeps
+  its clock. One that is gone for a round or an hour (a rollout, scan data that lags) keeps it too; after 24 hours
+  unseen it is forgotten, and a return starts a new term.
+- `fix` and `seen` need `persistence`: without a volume a restart would start every clock again, so the exporter
+  gives no deadlines then and the chart refuses that combination. `published` works without one; the exporter then
+  asks cve.org for the dates again after every restart and the alert resolves until they are back.
+
+Upgrading from a version without `sla.from`: the terms counted from publication. Set `sla.from: published` to keep
+that. The chart also creates a PersistentVolumeClaim by default now; a cluster without a default storage class sets
+`persistence.storageClassName` or `persistence.enabled: false`.
 
 ## Findings log
 
@@ -206,8 +225,6 @@ findingsLog:
   clusterName: prod        # required: the name of this cluster in every line
   snapshotInterval: 24h    # how often every finding is listed
   resolveAfter: 1h         # how long a finding must be gone before it is reported as resolved
-persistence:
-  enabled: true            # recommended, see below
 ```
 
 A finding is one CVE that a running container of a Deployment, StatefulSet or DaemonSet loads: the same finding as
@@ -221,7 +238,7 @@ A finding is one CVE that a running container of a Deployment, StatefulSet or Da
 | `changed` | Its priority, severity, exploited listing, exposure, image digest, packages or fixed versions changed. |
 | `resolved` | The finding has been gone for `resolveAfter`. |
 
-- **Enable `persistence` with it.** The exporter then keeps the tracked findings on the volume
+- **Keep `persistence` on with it** (the default). The exporter then keeps the tracked findings on the volume
   (`findings-log.json`). Without a volume a restart starts over: the first list is a snapshot, nothing is
   `resolved` for what went away while the exporter was down, and `first_seen` starts again. The newest snapshot is
   then the truth: a finding that is not in it is gone.
@@ -291,6 +308,7 @@ All series have the value 1 (count them), except the timestamps and `kubescape_p
 | `kubescape_cve_kev` | vulnerability ID on the cluster known to be exploited: on CISA's KEV catalog or ENISA's EUVD exploited list | `cve`, `ransomware` (`known`, `unknown`), `source` (`cisa`, `enisa`, `cisa,enisa`), `euvd` (the EUVD id, empty when unknown) |
 | `kubescape_cve_published_timestamp_seconds` | vulnerability ID on the cluster with a known publication date (value: when the CVE was published) | `cve` |
 | `kubescape_cve_fix_seen_timestamp_seconds` | vulnerability ID on the cluster for which the exporter saw a fix (value: when it first did); only with `--cache-dir` | `cve` |
+| `kubescape_workload_finding_sla_start_timestamp_seconds` | finding with an SLA deadline (value: the moment its term counts from, by `--sla-from`) | as the due series |
 | `kubescape_workload_finding_due_timestamp_seconds` | finding with an SLA deadline (value: the deadline); only with SLA terms set | `namespace`, `workload`, `kind`, `container`, `digest`, `cve`, `sla` (`exploited`, `critical`, `high`, `other`: the term that set the deadline) |
 | `kubescape_cve_exporter_feed_last_success_timestamp_seconds` | feed | `feed` (`epss`, `kev`, `euvd`, `cve`, `frameworks`, `sections`) |
 | `kubescape_workload_exposure_info` | exposed workload and entry point | `namespace`, `workload`, `kind`, `via`, `gateway`, `hostname`, `access` |
@@ -366,7 +384,8 @@ All series have the value 1 (count them), except the timestamps and `kubescape_p
   series is not known yet (or its ID is reserved or rejected). Records that MITRE itself published between
   2024-05-08 and 2024-06-07 can carry a wrong date, a known issue of the CVE List.
 - `kubescape_cve_fix_seen_timestamp_seconds` is when this exporter first saw a match of the CVE with
-  `fix_state="fixed"`: since when you could know, not the day the fix was released, which no public source has. It
+  `fix_state="fixed"`: since when you could know, not the day the fix was released, which the scan results do not
+  hold. It
   is one clock per CVE, not per image, and never resets. It needs `--cache-dir` on a persistent volume (the chart's
   `persistence.enabled`): without one every restart would set every clock to now. At the first start with a volume
   every CVE that already has a fix starts at that moment.
@@ -385,8 +404,9 @@ series, the others (one per image) the image series. Kubescape keeps the manifes
 until it collects it, and after a rollout that kept the image its packages would count for the running container; the
 exporter skips the manifest of a ReplicaSet without pods (`kubescape.io/instance-template-hash`). StatefulSet and
 DaemonSet revisions have no such label and are not filtered. The pod list of the same refresh gives the image digest
-every container runs now; the findings are built from that, the manifests, the KEV and EPSS feeds and the publication
-dates, and rebuilt as a whole when the snapshot, one of those feeds or a date changes.
+every container runs now; the findings are built from that, the manifests, the KEV and EPSS feeds and the dates
+the exporter remembers (publication, first fix seen, first sighting), and rebuilt as a whole when the snapshot, one
+of those feeds or a date changes.
 
 | Flag | Default |
 |------|---------|
@@ -405,7 +425,8 @@ dates, and rebuilt as a whole when the snapshot, one of those feeds or a date ch
 | `--frameworks-url` | `https://github.com/kubescape/regolibrary/releases/download/v2.0.39/FWName_CID_CName` (empty: all `unmapped`) |
 | `--sections-url` | `https://github.com/kubescape/regolibrary/releases/download/v2.0.39/frameworks` (empty: no section series) |
 | `--sla-exploited`, `--sla-critical`, `--sla-high`, `--sla-other` | `0` (off); see [SLA](#sla) |
-| `--cache-dir` | empty (no cache, no fix-seen dates); a directory on a persistent volume |
+| `--sla-from` | `fix` (`fix`, `seen` or `published`: the moment the terms count from; see [SLA](#sla)) |
+| `--cache-dir` | empty (no cache, no fix-seen dates, no first sightings); a directory on a persistent volume |
 | `--findings-log` | off; writes the [findings log](#findings-log) to stdout |
 | `--cluster-name` | empty; required with `--findings-log` |
 | `--snapshot-interval`, `--resolve-after` | `24h`, `1h`; see [Findings log](#findings-log) |

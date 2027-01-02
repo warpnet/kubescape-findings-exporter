@@ -62,6 +62,9 @@ var (
 	dueDesc = prometheus.NewDesc("kubescape_workload_finding_due_timestamp_seconds",
 		"Unix time a finding should be gone by, the earliest SLA term that applies; sla names the term.",
 		[]string{"namespace", "workload", "kind", "container", "digest", "cve", "sla"}, nil)
+	slaStartDesc = prometheus.NewDesc("kubescape_workload_finding_sla_start_timestamp_seconds",
+		"Unix time the SLA term that set the deadline of a finding counts from.",
+		[]string{"namespace", "workload", "kind", "container", "digest", "cve", "sla"}, nil)
 	feedSuccessDesc = prometheus.NewDesc("kubescape_cve_exporter_feed_last_success_timestamp_seconds",
 		"Unix time of the last successful download of a feed.", []string{"feed"}, nil)
 	feedDataDesc = prometheus.NewDesc("kubescape_cve_exporter_feed_data_timestamp_seconds",
@@ -101,6 +104,9 @@ func NewCollector(sla SLA, d Dates, rememberFixes bool) *Collector {
 	if d.FixSeen == nil {
 		d.FixSeen = map[string]time.Time{}
 	}
+	if d.Seen == nil {
+		d.Seen = map[string]Seen{}
+	}
 	return &Collector{feedAt: map[string]time.Time{}, dataAt: map[string]time.Time{}, sla: sla, dates: d,
 		rememberFixes: rememberFixes}
 }
@@ -130,6 +136,29 @@ func (c *Collector) Set(s Snapshot, at time.Time) {
 		}
 	}
 	c.rebuildFindings()
+	if c.rememberFixes {
+		for _, f := range c.findings {
+			k := seenKey(f)
+			seen, ok := c.dates.Seen[k]
+			if !ok {
+				seen.First = at
+			}
+			// Per hour, not per round: the cache file is written after every change, and the grace is a day. On the
+			// hour for all of them, or each finding would bring its own write per hour.
+			if !ok || at.Truncate(time.Hour).After(seen.Last) {
+				seen.Last = at
+				c.dates.Seen[k], c.datesChanged = seen, true
+			}
+		}
+		for k, seen := range c.dates.Seen {
+			if at.Sub(seen.Last) > seenGrace {
+				delete(c.dates.Seen, k)
+				c.datesChanged = true
+			}
+		}
+		// Again: a deadline that counts from the first sighting needs the ones of this round.
+		c.rebuildFindings()
+	}
 }
 
 // MissingPublished returns the CVE IDs on the cluster without a publication date: the loaded ones first, as they carry
@@ -182,7 +211,8 @@ func (c *Collector) TakeDates() (Dates, bool) {
 		return Dates{}, false
 	}
 	c.datesChanged = false
-	return Dates{Published: maps.Clone(c.dates.Published), FixSeen: maps.Clone(c.dates.FixSeen)}, true
+	return Dates{Published: maps.Clone(c.dates.Published), FixSeen: maps.Clone(c.dates.FixSeen),
+		Seen: maps.Clone(c.dates.Seen)}, true
 }
 
 // SetEPSS replaces the EPSS scores; at is the time of the download.
@@ -224,7 +254,7 @@ func (c *Collector) Records() []Record {
 // next to a new one, or of old feeds.
 // ponytail: the lock is held for one pass over the relevant series; build outside it and swap if scrapes ever wait.
 func (c *Collector) rebuildFindings() {
-	c.findings = BuildFindings(c.snap, c.exploited, c.epss, c.dates.Published, c.sla)
+	c.findings = BuildFindings(c.snap, c.exploited, c.epss, c.dates, c.sla)
 }
 
 // SetFrameworks replaces the control-to-framework mapping; at is the time of the download. The CSV has no
@@ -244,7 +274,8 @@ func (c *Collector) SetSections(f SectionsFeed, at time.Time) {
 
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 	for _, d := range []*prometheus.Desc{imageInfoDesc, imageVulnDesc, relevantDesc, findingDesc, exposureDesc, lastSuccessDesc,
-		epssScoreDesc, epssPercentileDesc, kevDesc, publishedDesc, fixSeenDesc, dueDesc, feedSuccessDesc, feedDataDesc,
+		epssScoreDesc, epssPercentileDesc, kevDesc, publishedDesc, fixSeenDesc, dueDesc, slaStartDesc, feedSuccessDesc,
+		feedDataDesc,
 		postureResourcesDesc, postureFailedDesc, postureInfoDesc, postureFrameworkDesc, postureSectionDesc, postureLastScanDesc} {
 		ch <- d
 	}
@@ -281,6 +312,8 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 			strconv.FormatBool(f.EPSSHigh), strconv.Itoa(f.Priority))
 		if !f.Due.IsZero() {
 			gauge(dueDesc, float64(f.Due.Unix()), f.Namespace, f.Workload, f.Kind, f.Container, f.Digest, f.CVE, f.SLA)
+			gauge(slaStartDesc, float64(f.From.Unix()), f.Namespace, f.Workload, f.Kind, f.Container, f.Digest, f.CVE,
+				f.SLA)
 		}
 	}
 	for _, e := range c.snap.Exposures {
