@@ -222,9 +222,11 @@ if cluster in ("lab", "dev", "sla") and not baseline:
     for ns, wl, kind, _, ctr, _, k in WORKLOADS:
         for cve, ck, sev, _, _, _, rel, _, _ in CVES:
             if rel and ck == k and cve in published and sev in TERM:
-                m("kubescape_workload_finding_due_timestamp_seconds",
-                  {"namespace": ns, "workload": wl, "kind": kind, "container": ctr, "digest": D[k], "cve": cve,
-                   "sla": sev if sev in ("critical", "high") else "other"}, int(published[cve] + TERM[sev] * 86400))
+                labels = {"namespace": ns, "workload": wl, "kind": kind, "container": ctr, "digest": D[k], "cve": cve,
+                          "sla": sev if sev in ("critical", "high") else "other"}
+                m("kubescape_workload_finding_due_timestamp_seconds", labels, int(published[cve] + TERM[sev] * 86400))
+                # The moment the term counts from: publication in this data (--sla-from=published).
+                m("kubescape_workload_finding_sla_start_timestamp_seconds", labels, published[cve])
 for e in EXPOSURE:
     m("kubescape_workload_exposure_info", dict(zip(("namespace", "workload", "kind", "via", "gateway", "hostname",
                                                     "access"), e)))

@@ -450,9 +450,10 @@ EXPECT = {
     # sla: keycloak's high CVE, published 40 days ago, is 26 days past its 14 days: red, and first.
     ("SLA summary", "sla", "relevant"): Spec(["Summary"], [(Has("1 overdue", "0 due within 7 days", "0 on track"),)]),
     ("SLA deadlines", "sla", "relevant"): Spec(
-        ["Status", "Time", "deadline", "Term", "Severity", "Workload", "Container", "CVE", "published", "fixseen"], [
-            ("overdue", "26d over", Ago(26), "high", "high", "keycloak/keycloak", "keycloak", "CVE-2026-2102", Ago(40),
-             Ago(5))]),
+        ["Status", "Time", "deadline", "start", "Term", "Severity", "Workload", "Container", "CVE", "published",
+         "fixseen"], [
+            ("overdue", "26d over", Ago(26), Ago(40), "high", "high", "keycloak/keycloak", "keycloak",
+             "CVE-2026-2102", Ago(40), Ago(5))]),
     ("SLA deadlines", "sla", "relevant", (("__k", "red"),)): Spec(["Time"], [(Raw("#E02F44"),)]),
     # lab: a term for high CVEs only. alloy's is half a day over it, the others have half a day left: orange.
     ("SLA summary", "lab", "relevant"): Spec(["Summary"], [(Has("1 overdue", "3 due within 7 days", "0 on track"),)]),

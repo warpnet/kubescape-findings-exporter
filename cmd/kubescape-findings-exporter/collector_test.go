@@ -344,8 +344,9 @@ kubescape_workload_finding_due_timestamp_seconds{container="nginx",cve="GHSA-x",
 		t.Fatal("nothing changed since the last TakeDates")
 	}
 
-	// A later snapshot does not move the clock of a fix seen before, and is nothing to save.
-	c.Set(datesSnapshot(), set.Add(24*time.Hour))
+	// A later snapshot does not move the clock of a fix seen before, and is nothing to save: the last sighting of a
+	// finding is only written once an hour.
+	c.Set(datesSnapshot(), set.Add(30*time.Minute))
 	if d, changed := c.TakeDates(); changed {
 		t.Fatalf("a snapshot without a new fix changed the dates: %+v", d)
 	}
@@ -354,6 +355,101 @@ kubescape_workload_finding_due_timestamp_seconds{container="nginx",cve="GHSA-x",
 	if err := testutil.CollectAndCompare(c, strings.NewReader(want), dueSeries, publishedSeries, fixSeenSeries,
 		"kubescape_cve_exporter_feed_last_success_timestamp_seconds"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCollectorSeen(t *testing.T) {
+	sla := SLA{Critical: time.Hour, High: time.Hour, Other: time.Hour, From: fromSeen}
+	c := NewCollector(sla, Dates{}, true)
+	t0 := day(t, "2026-12-30")
+	s, empty := datesSnapshot(), datesSnapshot()
+	empty.Relevant = nil
+	const k1, k2 = "app/Deployment/web/nginx/CVE-2024-1", "app/Deployment/web/nginx/GHSA-x"
+	seen := func() map[string]Seen {
+		d, _ := c.TakeDates()
+		return d.Seen
+	}
+	first := func(when string, want time.Time) {
+		t.Helper()
+		d, changed := c.TakeDates()
+		if !changed || len(d.Seen) != 2 || !d.Seen[k1].First.Equal(want) || !d.Seen[k2].First.Equal(want) {
+			t.Fatalf("%s: seen %+v (changed %v), want both first seen at %v", when, d.Seen, changed, want)
+		}
+	}
+	c.Set(s, t0)
+	first("first round", t0)
+	c.Set(s, t0.Add(time.Hour))
+	if got := seen(); !got[k1].First.Equal(t0) || !got[k1].Last.Equal(t0.Add(time.Hour)) {
+		t.Fatalf("second round: %+v, want first %v and last an hour later", got[k1], t0)
+	}
+	// A round without the findings (a rollout, scan data that lags) keeps their clocks.
+	c.Set(empty, t0.Add(2*time.Hour))
+	c.Set(s, t0.Add(3*time.Hour))
+	first("after a gap", t0)
+	// Another image of the same container that still has the CVE keeps the clock too.
+	other := datesSnapshot()
+	for i := range other.Relevant {
+		other.Relevant[i].Digest = digestB
+	}
+	for i := range other.ImageVulns {
+		other.ImageVulns[i].Digest = digestB
+	}
+	other.Running[0].Digest = digestB
+	c.Set(other, t0.Add(4*time.Hour))
+	first("another digest", t0)
+
+	// The start series has the labels of the due series and the first sighting as its value.
+	const startSeries = "kubescape_workload_finding_sla_start_timestamp_seconds"
+	if n, m := testutil.CollectAndCount(c, startSeries), testutil.CollectAndCount(c, dueSeries); n != 2 || m != 2 {
+		t.Fatalf("%d start and %d due series, want 2 and 2", n, m)
+	}
+	want := `
+# HELP kubescape_workload_finding_sla_start_timestamp_seconds Unix time the SLA term that set the deadline of a finding counts from.
+# TYPE kubescape_workload_finding_sla_start_timestamp_seconds gauge
+kubescape_workload_finding_sla_start_timestamp_seconds{container="nginx",cve="CVE-2024-1",digest="` + digestB +
+		`",kind="Deployment",namespace="app",sla="critical",workload="web"} ` + strconv.FormatInt(t0.Unix(), 10) + `
+kubescape_workload_finding_sla_start_timestamp_seconds{container="nginx",cve="GHSA-x",digest="` + digestB +
+		`",kind="Deployment",namespace="app",sla="high",workload="web"} ` + strconv.FormatInt(t0.Unix(), 10) + `
+`
+	if err := testutil.CollectAndCompare(c, strings.NewReader(want), startSeries); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unseen for more than a day: forgotten, and a return starts a new clock.
+	c.Set(empty, t0.Add(30*time.Hour))
+	if got := seen(); len(got) != 0 {
+		t.Fatalf("a day unseen: %+v, want nothing remembered", got)
+	}
+	c.Set(s, t0.Add(31*time.Hour))
+	first("a return after a day", t0.Add(31*time.Hour))
+
+	// Without a cache directory a restart would start every clock again, so nothing is remembered.
+	c = NewCollector(sla, Dates{}, false)
+	c.Set(s, t0)
+	if d, _ := c.TakeDates(); len(d.Seen) != 0 || testutil.CollectAndCount(c, dueSeries, startSeries) != 0 {
+		t.Fatalf("without a cache: seen %+v, want nothing and no deadlines", d.Seen)
+	}
+}
+
+// The cache file is written after every change: findings that appeared in different rounds must not each bring
+// their own write per hour.
+func TestCollectorSeenWritesOncePerHour(t *testing.T) {
+	c := NewCollector(SLA{From: fromSeen}, Dates{}, true)
+	t0 := day(t, "2026-12-30").Add(3 * time.Minute)
+	one, both := datesSnapshot(), datesSnapshot()
+	one.Relevant = one.Relevant[:1]
+	c.Set(one, t0)
+	c.Set(both, t0.Add(5*time.Minute))
+	c.TakeDates()
+	writes := 0
+	for i := 2; i <= 36; i++ { // three hours of rounds, five minutes apart
+		c.Set(both, t0.Add(time.Duration(i)*5*time.Minute))
+		if _, changed := c.TakeDates(); changed {
+			writes++
+		}
+	}
+	if writes != 3 {
+		t.Fatalf("%d writes in three hours, want one per hour", writes)
 	}
 }
 

@@ -135,6 +135,9 @@ FACTS = {
     # deadline belongs to the workload's finding, as the alert on it.
     "PD": (("namespace", "workload", "container", "cve", "sla"),
            f'kubescape_workload_finding_due_timestamp_seconds{{{C}, {NS}, {WL}, cve=~"$cve"}}'),
+    # The moment the term of that deadline counts from; which moment follows the exporter's --sla-from.
+    "PDS": (("namespace", "workload", "container", "cve"),
+            f'kubescape_workload_finding_sla_start_timestamp_seconds{{{C}, {NS}, {WL}, cve=~"$cve"}}'),
     "PX": (("namespace", "workload", "via", "gateway", "hostname", "access"),
           f"kubescape_workload_exposure_info{{{C}, {NS}, {WL}}}"),
     # Vulnerability alerts as Alertmanager sees them (for and keep_firing_for included): firing (view al) and pending
@@ -217,6 +220,9 @@ VIEWS = {
     # earliest deadline's.
     "due": "SELECT namespace, workload, container, cve, MIN(__value__) AS due_at, MIN(sla) AS sla FROM PD "
            "WHERE __value__ >= 0 GROUP BY namespace, workload, container, cve",
+    # As due: the earliest per container and CVE.
+    "dst": "SELECT namespace, workload, container, cve, MIN(__value__) AS start_at FROM PDS "
+           "WHERE __value__ >= 0 GROUP BY namespace, workload, container, cve",
     "x": "SELECT namespace, workload, via, gateway, COALESCE(hostname, '') AS hostname, access FROM PX "
          "WHERE __value__ >= 0",
     "al": "SELECT alertname, severity, namespace, workload, container FROM PAL WHERE __value__ >= 0 "
@@ -244,7 +250,7 @@ VIEWS = {
 }
 VIEW_FACT = {"v": "PV", "va": "PVA", "vf": "PVF", "rv": "PRV", "f": "PF", "w": "PW", "i": "PI", "e": "PE", "k": "PK", "x": "PX",
              "al": "PAL", "alp": "PAL", "h": "PH", "n": "PN", "ini": "PIC", "u": "PU", "pub": "PP", "fxs": "PFS",
-             "due": "PD"}
+             "due": "PD", "dst": "PDS"}
 VIEW_DEPS = {}
 
 
@@ -2343,18 +2349,19 @@ FROM (SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN lft < 0 THEN 1 ELSE 0 END), 0
 
 
 def sla_table():
-    w, refs = with_views("f", "due", "pub", "fxs")
+    w, refs = with_views("f", "due", "dst", "pub", "fxs")
     over = chip_sql(f"CONCAT({span('-d.lft')}, ' over')", RED)
     soon = chip_sql(f"CONCAT({span('d.lft')}, ' left')", AMBER)
     s = f"""{w}, {SLA_ROWS}
 SELECT CASE WHEN d.lft < 0 THEN 'overdue' WHEN d.lft < {SLA_SOON * 86400} THEN 'due soon' ELSE 'on track' END AS Status,
   CASE WHEN d.lft < 0 THEN {over} WHEN d.lft < {SLA_SOON * 86400} THEN {soon}
     ELSE CONCAT({span('d.lft')}, ' left') END AS `Time`,
-  d.due_at * 1000 AS deadline, d.sla AS Term,
+  d.due_at * 1000 AS deadline, dst.start_at * 1000 AS start, d.sla AS Term,
   CASE d.sevr WHEN 3 THEN 'critical' WHEN 2 THEN 'high' WHEN 1 THEN 'medium' ELSE '' END AS Severity,
   CONCAT(d.namespace, '/', d.workload) AS Workload, d.namespace AS ns, d.workload AS wl, d.container AS Container,
   d.cve AS CVE, pub.published * 1000 AS published, fxs.seen * 1000 AS fixseen
-FROM d LEFT JOIN pub ON pub.cve = d.cve LEFT JOIN fxs ON fxs.cve = d.cve
+FROM d LEFT JOIN dst ON dst.namespace = d.namespace AND dst.workload = d.workload AND dst.container = d.container
+  AND dst.cve = d.cve LEFT JOIN pub ON pub.cve = d.cve LEFT JOIN fxs ON fxs.cve = d.cve
 ORDER BY d.due_at, d.sevr DESC, d.namespace, d.workload, d.container, d.cve"""
 
     def date(col, name):
@@ -2365,13 +2372,16 @@ ORDER BY d.due_at, d.sevr DESC, d.namespace, d.workload, d.container, d.cve"""
                  "most overdue first. Status: overdue (red, past its deadline: the VulnerabilityRelevantOverdue "
                  f"alert), due soon (orange, within {SLA_SOON} days) or on track (green). Term: the SLA term that set "
                  "the deadline (exploited, critical, high or other); the earliest one that applies counts. "
-                 "Deadline: the day the CVE was published plus its severity's term, or the day a catalog listed "
-                 "it as exploited plus that term, whichever is earlier. Published: the day the CVE was published. "
-                 "Fix seen: the day the exporter first saw a fix "
+                 "Deadline: the day in Counted from plus the term. Counted from: the moment the term started, by "
+                 "the exporter's --sla-from: the day it first saw a fix (the default; a CVE without a fix has no "
+                 "deadline and is not listed), the day it first saw the finding on the cluster, or the day the CVE "
+                 "was published. The exploited term counts from the day a catalog listed the CVE when that is later. "
+                 "Published: the day the CVE was published. Fix seen: the day the exporter first saw a fix "
                  "for it, which is not the day the fix was released (only with the exporter's cache volume). "
                  "Click a workload or CVE to open it on its tab.", refs + [sql(re.sub(r"\s+", " ", s))],
                  html("Time") + hide("ns", "wl") + [pill_col("Status", SLA_STATUS), sev_pill("Severity")]
-                 + [date("deadline", "Deadline"), date("published", "Published"), date("fixseen", "Fix seen")]
+                 + [date("deadline", "Deadline"), date("start", "Counted from"), date("published", "Published"),
+                    date("fixseen", "Fix seen")]
                  + [dlink("Workload", "Workloads", namespace=fld("ns"), workload=fld("wl")),
                     dlink("CVE", "CVEs", cve=fld("CVE"))]
                  + [width("Status", 110), width("Time", 120), width("Term", 100), width("Severity", 100),
@@ -2380,8 +2390,9 @@ ORDER BY d.due_at, d.sevr DESC, d.namespace, d.workload, d.container, d.cve"""
 
 def sla():
     return [(text("**SLA**: the deadline of each loaded CVE of a running workload, from the SLA terms set on the "
-                  "exporter. **Overdue** findings are past their deadline and fire the overdue alert; **due soon** "
-                  f"ones have less than {SLA_SOON} days left."), 0, 0, 24, 2),
+                  "exporter and the moment it counts them from (by default the first fix it saw, so a CVE without a "
+                  "fix has no deadline). **Overdue** findings are past their deadline and fire the overdue alert; "
+                  f"**due soon** ones have less than {SLA_SOON} days left."), 0, 0, 24, 2),
             (sla_summary(), 0, 2, 24, 4), (sla_table(), 0, 6, 24, 20)]
 
 
@@ -2423,7 +2434,7 @@ SINCE = {"kind": "CustomVariable", "spec": {
 # users. Grafana shows or hides a tab by a variable's value, so this hidden variable is the cluster's name when the
 # exporter serves deadlines and empty otherwise. Not in the URL: it is no filter, and a link must not carry it to
 # another cluster.
-HAS_SLA = var("has_sla", "SLA", f"label_values(kubescape_workload_finding_due_timestamp_seconds{{{C}}}, cluster)",
+HAS_SLA = var("has_sla", "SLA", f"kubescape_workload_finding_due_timestamp_seconds{{{C}}}", "cluster",
               {"text": "", "value": ""}, False)
 HAS_SLA["spec"].update({"hide": "hideVariable", "skipUrlSync": True, "allowCustomValue": False})
 ONLY_WITH = {"SLA": {"kind": "ConditionalRenderingGroup", "spec": {"visibility": "show", "condition": "and", "items": [
@@ -2464,13 +2475,13 @@ def build():
                              "autoRefreshIntervals": ["5m", "15m", "30m", "1h", "2h", "1d"], "hideTimepicker": False,
                              "fiscalYearStartMonth": 0},
             "variables": [
-                var("cluster", "Cluster", "label_values(kubescape_image_info, cluster)",
+                var("cluster", "Cluster", "kubescape_image_info", "cluster",
                     {"text": "", "value": ""}, False),
-                var("namespace", "Namespace", f"label_values(kube_pod_container_info{{{C}}}, namespace)", ALL, True),
-                var("workload", "Workload", f"label_values(namespace_workload_pod:kube_pod_owner:relabel{{{C}, {NS}}}, "
-                                            "workload)", ALL, True),
-                var("image", "Image", f"label_values(kubescape_image_info{{{C}}}, image)", ALL, True),
-                var("cve", "CVE", f'label_values(kubescape_image_vulnerability{{{C}, image=~"$image"}}, cve)', ALL,
+                var("namespace", "Namespace", f"kube_pod_container_info{{{C}}}", "namespace", ALL, True),
+                var("workload", "Workload", f"namespace_workload_pod:kube_pod_owner:relabel{{{C}, {NS}}}",
+                    "workload", ALL, True),
+                var("image", "Image", f"kubescape_image_info{{{C}}}", "image", ALL, True),
+                var("cve", "CVE", f'kubescape_image_vulnerability{{{C}, image=~"$image"}}', "cve", ALL,
                     True),
                 SEVERITY,
                 SHOW,

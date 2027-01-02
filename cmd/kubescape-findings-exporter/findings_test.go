@@ -34,6 +34,9 @@ func vuln(digest, cve, severity, pkg, fixState string) ImageVuln {
 	return ImageVuln{"img", digest, "1", cve, severity, pkg, "1.0", "", fixState}
 }
 
+// z is no deadline and no start: the findings of a test without SLA terms.
+var z time.Time
+
 func TestBuildFindings(t *testing.T) {
 	s := Snapshot{
 		Relevant: []RelevantVuln{
@@ -63,13 +66,13 @@ func TestBuildFindings(t *testing.T) {
 	epss := map[string]EPSS{"CVE-1": {0.1, 0.9}, "CVE-3": {0.0999, 0.9}}
 
 	want := []Finding{
-		{"app", "db", "StatefulSet", "nginx", digestA, "CVE-1", "high", false, false, false, true, 4, time.Time{}, ""},
-		{"app", "web", "Deployment", "nginx", digestA, "CVE-1", "critical", true, false, true, true, 2, time.Time{}, ""},
-		{"app", "web", "Deployment", "nginx", digestA, "CVE-3", "unknown", false, false, true, false, 7, time.Time{}, ""},
-		{"app", "web", "Deployment", "nginx", digestA, "GHSA-x", "medium", true, true, true, false, 1, time.Time{}, ""},
-		{"app", "web", "Deployment", "nginx", digestB, "CVE-1", "high", false, false, true, true, 4, time.Time{}, ""},
+		{"app", "db", "StatefulSet", "nginx", digestA, "CVE-1", "high", false, false, false, true, 4, z, z, ""},
+		{"app", "web", "Deployment", "nginx", digestA, "CVE-1", "critical", true, false, true, true, 2, z, z, ""},
+		{"app", "web", "Deployment", "nginx", digestA, "CVE-3", "unknown", false, false, true, false, 7, z, z, ""},
+		{"app", "web", "Deployment", "nginx", digestA, "GHSA-x", "medium", true, true, true, false, 1, z, z, ""},
+		{"app", "web", "Deployment", "nginx", digestB, "CVE-1", "high", false, false, true, true, 4, z, z, ""},
 	}
-	if got := BuildFindings(s, kev, epss, nil, SLA{}); !slices.Equal(got, want) {
+	if got := BuildFindings(s, kev, epss, Dates{}, SLA{}); !slices.Equal(got, want) {
 		t.Fatalf("got:\n%+v\nwant:\n%+v", got, want)
 	}
 }
@@ -80,45 +83,58 @@ func TestBuildFindingsWithoutFeeds(t *testing.T) {
 		Relevant: []RelevantVuln{rel("web", "Deployment", "nginx", digestA, "CVE-1", "openssl")},
 		Running:  []RunningContainer{{"app", "nginx", digestA, false}},
 	}
-	want := []Finding{{"app", "web", "Deployment", "nginx", digestA, "CVE-1", "unknown", false, false, false, false, 7, time.Time{}, ""}}
-	if got := BuildFindings(s, nil, nil, nil, SLA{}); !slices.Equal(got, want) {
+	want := []Finding{{"app", "web", "Deployment", "nginx", digestA, "CVE-1", "unknown", false, false, false, false, 7, z, z, ""}}
+	if got := BuildFindings(s, nil, nil, Dates{}, SLA{}); !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
 }
 
-var testSLA = SLA{Exploited: 48 * time.Hour, Critical: 168 * time.Hour, High: 336 * time.Hour, Other: 720 * time.Hour}
+// testSLA counts from publication, as the tests that predate --sla-from expect.
+var testSLA = SLA{Exploited: 48 * time.Hour, Critical: 168 * time.Hour, High: 336 * time.Hour, Other: 720 * time.Hour,
+	From: fromPublished}
 
 func TestDeadline(t *testing.T) {
 	p := day(t, "2026-12-01")
 	var none time.Time
-	noExploited, noCritical := testSLA, testSLA
-	noExploited.Exploited, noCritical.Critical = 0, 0
+	noExploited, noCritical, fix, seen := testSLA, testSLA, testSLA, testSLA
+	noExploited.Exploited, noCritical.Critical, fix.From, seen.From = 0, 0, fromFix, fromSeen
+	d := 24 * time.Hour
 	for _, tc := range []struct {
-		name              string
-		severity          string
-		published, listed time.Time
-		sla               SLA
-		want              time.Time
-		term              string
+		name          string
+		severity      string
+		start, listed time.Time
+		sla           SLA
+		want          time.Time
+		term          string
+		from          time.Time
 	}{
-		{"critical", "critical", p, none, testSLA, p.Add(168 * time.Hour), "critical"},
-		{"high", "high", p, none, testSLA, p.Add(336 * time.Hour), "high"},
-		{"medium", "medium", p, none, testSLA, p.Add(720 * time.Hour), "other"},
-		{"low", "low", p, none, testSLA, p.Add(720 * time.Hour), "other"},
-		{"unknown severity", "unknown", p, none, testSLA, p.Add(720 * time.Hour), "other"},
-		{"listed a day later", "high", p, p.Add(24 * time.Hour), testSLA, p.Add(72 * time.Hour), "exploited"},
+		{"fix: critical from the fix", "critical", p, none, fix, p.Add(7 * d), "critical", p},
+		{"fix: no fix, no deadline", "critical", none, none, fix, none, "", none},
+		{"fix: listed before the fix counts from the fix", "high", p, p.Add(-2 * d), fix, p.Add(2 * d), "exploited", p},
+		{"fix: listed after the fix counts from the listing", "high", p, p.Add(d), fix, p.Add(3 * d), "exploited",
+			p.Add(d)},
+		{"fix: listed, no fix, no deadline", "high", none, p, fix, none, "", none},
+		{"seen: as fix, from the first sighting", "medium", p, none, seen, p.Add(30 * d), "other", p},
+		{"zero From counts as fix", "high", none, p, SLA{Exploited: 2 * d}, none, "", none},
+		{"critical", "critical", p, none, testSLA, p.Add(168 * time.Hour), "critical", p},
+		{"high", "high", p, none, testSLA, p.Add(336 * time.Hour), "high", p},
+		{"medium", "medium", p, none, testSLA, p.Add(720 * time.Hour), "other", p},
+		{"low", "low", p, none, testSLA, p.Add(720 * time.Hour), "other", p},
+		{"unknown severity", "unknown", p, none, testSLA, p.Add(720 * time.Hour), "other", p},
+		{"listed a day later", "high", p, p.Add(d), testSLA, p.Add(72 * time.Hour), "exploited", p.Add(d)},
 		// Already overdue on its severity: being listed gives no 48 new hours.
-		{"listed after the term", "critical", p, p.Add(20 * 24 * time.Hour), testSLA, p.Add(168 * time.Hour), "critical"},
-		{"listed, publication unknown", "high", none, p, testSLA, p.Add(48 * time.Hour), "exploited"},
-		{"nothing known", "high", none, none, testSLA, none, ""},
-		{"exploited term off", "critical", p, p, noExploited, p.Add(168 * time.Hour), "critical"},
+		{"listed after the term", "critical", p, p.Add(20 * d), testSLA, p.Add(168 * time.Hour), "critical", p},
+		{"listed, publication unknown", "high", none, p, testSLA, p.Add(48 * time.Hour), "exploited", p},
+		{"nothing known", "high", none, none, testSLA, none, "", none},
+		{"exploited term off", "critical", p, p, noExploited, p.Add(168 * time.Hour), "critical", p},
 		// A term that is off does not fall through to another one.
-		{"critical term off", "critical", p, none, noCritical, none, ""},
-		{"critical term off, listed", "critical", p, p, noCritical, p.Add(48 * time.Hour), "exploited"},
-		{"no SLA", "critical", p, p, SLA{}, none, ""},
+		{"critical term off", "critical", p, none, noCritical, none, "", none},
+		{"critical term off, listed", "critical", p, p, noCritical, p.Add(48 * time.Hour), "exploited", p},
+		{"no SLA", "critical", p, p, SLA{}, none, "", none},
 	} {
-		if got, term := deadline(tc.severity, tc.published, tc.listed, tc.sla); !got.Equal(tc.want) || term != tc.term {
-			t.Errorf("%s: got %v %q, want %v %q", tc.name, got, term, tc.want, tc.term)
+		got, from, term := deadline(tc.severity, tc.start, tc.listed, tc.sla)
+		if !got.Equal(tc.want) || term != tc.term || !from.Equal(tc.from) {
+			t.Errorf("%s: got %v %q from %v, want %v %q from %v", tc.name, got, term, from, tc.want, tc.term, tc.from)
 		}
 	}
 }
@@ -156,17 +172,47 @@ func TestBuildFindingsDeadline(t *testing.T) {
 		{"CVE-4", "exploited", p.Add(48 * time.Hour)},
 		{"GHSA-x", "high", p.Add(15 * 24 * time.Hour)}, // the date of its CVE alias
 	}
-	var got []due
-	for _, f := range BuildFindings(s, listed, nil, published, testSLA) {
-		got = append(got, due{f.CVE, f.SLA, f.Due})
+	dues := func(d Dates, sla SLA) (got []due) {
+		for _, f := range BuildFindings(s, listed, nil, d, sla) {
+			got = append(got, due{f.CVE, f.SLA, f.Due})
+		}
+		return got
 	}
-	if !slices.Equal(got, want) {
+	if got := dues(Dates{Published: published}, testSLA); !slices.Equal(got, want) {
 		t.Fatalf("got:\n%+v\nwant:\n%+v", got, want)
 	}
 	// Without terms, the default: no deadlines.
-	for _, f := range BuildFindings(s, listed, nil, published, SLA{}) {
+	for _, f := range BuildFindings(s, listed, nil, Dates{Published: published}, SLA{}) {
 		if !f.Due.IsZero() || f.SLA != "" {
 			t.Errorf("no SLA: %s has %v %q", f.CVE, f.Due, f.SLA)
 		}
+	}
+
+	// From the fix: the date per CVE counts only for a finding that has a fix itself. CVE-1 is fixable through its
+	// second package, GHSA-x reads the date of its alias, CVE-3 has a fix but no date yet, CVE-4 is listed and gets
+	// the exploited term from its fix, CVE-5 has a date from another image and no fix here.
+	s.Relevant = append(s.Relevant, rel("web", "Deployment", "nginx", digestA, "CVE-5", "tar"))
+	s.ImageVulns = append(s.ImageVulns, vuln(digestA, "CVE-5", "critical", "tar", "not-fixed"))
+	fix, seen := testSLA, testSLA
+	fix.From, seen.From = fromFix, fromSeen
+	dates := Dates{
+		FixSeen: map[string]time.Time{"CVE-1": p, "CVE-9": p, "CVE-4": p.Add(24 * time.Hour), "CVE-5": p},
+		Seen:    map[string]Seen{"app/Deployment/web/nginx/CVE-3": {First: p}},
+	}
+	want = []due{
+		{"CVE-1", "critical", p.Add(168 * time.Hour)},
+		{"CVE-3", "", time.Time{}},
+		{"CVE-4", "exploited", p.Add(72 * time.Hour)},
+		{"CVE-5", "", time.Time{}},
+		{"GHSA-x", "high", p.Add(336 * time.Hour)},
+	}
+	if got := dues(dates, fix); !slices.Equal(got, want) {
+		t.Fatalf("from the fix, got:\n%+v\nwant:\n%+v", got, want)
+	}
+	// From the first sighting: only CVE-3 has one.
+	want = []due{{"CVE-1", "", time.Time{}}, {"CVE-3", "critical", p.Add(168 * time.Hour)}, {"CVE-4", "", time.Time{}},
+		{"CVE-5", "", time.Time{}}, {"GHSA-x", "", time.Time{}}}
+	if got := dues(dates, seen); !slices.Equal(got, want) {
+		t.Fatalf("from the first sighting, got:\n%+v\nwant:\n%+v", got, want)
 	}
 }

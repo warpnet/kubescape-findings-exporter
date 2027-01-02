@@ -512,9 +512,9 @@ dashboard = {
                          "autoRefreshIntervals": ["5m", "15m", "30m", "1h", "2h", "1d"], "hideTimepicker": False,
                          "fiscalYearStartMonth": 0},
         "variables": [
-            var("cluster", "Cluster", "label_values(kubescape_posture_last_scan_timestamp_seconds, cluster)",
+            var("cluster", "Cluster", "kubescape_posture_last_scan_timestamp_seconds", "cluster",
                 {"text": "", "value": ""}, False),
-            var("namespace", "Namespace", f"label_values(kubescape_posture_control_resources{{{C}}}, namespace)",
+            var("namespace", "Namespace", f"kubescape_posture_control_resources{{{C}}}", "namespace",
                 {"text": ["All"], "value": ["$__all"]}, True),
         ],
         "elements": elements,

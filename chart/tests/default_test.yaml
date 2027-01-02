@@ -113,6 +113,8 @@ tests:
             - --sla-critical=0
             - --sla-high=0
             - --sla-other=0
+            - --sla-from=fix
+            - --cache-dir=/cache
   - it: passes the access per gateway, sorted
     template: deployment.yaml
     set:
@@ -129,6 +131,7 @@ tests:
       - equal:
           path: spec.template.spec.securityContext
           value:
+            fsGroup: 65532
             runAsNonRoot: true
             seccompProfile:
               type: RuntimeDefault
@@ -226,6 +229,42 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: --sla-other=720h
+  - it: counts the SLA terms from the first sighting when asked
+    template: deployment.yaml
+    set:
+      sla.from: seen
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --sla-from=seen
+  - it: refuses a start of the SLA terms it does not know
+    template: deployment.yaml
+    set:
+      sla.from: sometimes
+    asserts:
+      - failedTemplate:
+          errorPattern: sla.from "sometimes".*fix, seen or published
+  - it: refuses SLA terms from the fix without a volume to remember the fix
+    template: deployment.yaml
+    set:
+      sla.critical: 168h
+      persistence.enabled: false
+    asserts:
+      - failedTemplate:
+          errorPattern: sla.from "fix" needs persistence.enabled
+  - it: allows SLA terms from publication without a volume
+    template: deployment.yaml
+    set:
+      sla.critical: 168h
+      sla.from: published
+      persistence.enabled: false
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: --sla-from=published
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: --cache-dir=/cache
   - it: writes no findings log by default
     template: deployment.yaml
     asserts:
@@ -263,10 +302,12 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: findingsLog.clusterName is required when findingsLog.enabled is set
-  - it: keeps no state by default
+  - it: keeps no state when persistence is switched off
     templates:
       - deployment.yaml
       - pvc.yaml
+    set:
+      persistence.enabled: false
     asserts:
       - hasDocuments:
           count: 0
@@ -277,12 +318,11 @@ tests:
       - notExists:
           path: spec.template.spec.securityContext.fsGroup
         template: deployment.yaml
-  - it: keeps the dates per CVE on a volume when asked
+  - it: keeps the remembered dates on a volume by default
     templates:
       - deployment.yaml
       - pvc.yaml
     set:
-      persistence.enabled: true
       persistence.storageClassName: fast
     asserts:
       - equal:
@@ -318,8 +358,6 @@ tests:
         template: deployment.yaml
   - it: uses the default storage class unless one is named
     template: pvc.yaml
-    set:
-      persistence.enabled: true
     asserts:
       - notExists:
           path: spec.storageClassName
